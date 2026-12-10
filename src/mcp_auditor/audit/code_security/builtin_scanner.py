@@ -5,7 +5,7 @@ import re
 import time
 from pathlib import Path
 
-from mcp_auditor.core.discovery import iter_project_files
+from mcp_auditor.core.discovery import is_binary_file, iter_project_files
 from mcp_auditor.core.enums import (
     AuditCategory,
     Confidence,
@@ -92,6 +92,8 @@ class BuiltinCodeScanner(ScannerAdapter):
 
         for file_path in iter_project_files(target):
             if file_path.suffix.lower() not in TEXT_EXTENSIONS and not file_path.name.startswith(".env"):
+                continue
+            if is_binary_file(file_path):
                 continue
             try:
                 if file_path.stat().st_size > max_file_size:
@@ -345,6 +347,63 @@ class BuiltinCodeScanner(ScannerAdapter):
                             references=[ReferenceItem(ref_type="CWE", ref_value="CWE-89")],
                         )
                     )
+
+            elif func_name in ("hashlib.md5", "hashlib.sha1"):
+                used_for_sec = any(
+                    kw.arg == "usedforsecurity" and isinstance(kw.value, ast.Constant) and kw.value.value is False
+                    for kw in node.keywords
+                )
+                if not used_for_sec:
+                    findings.append(
+                        FindingCreate(
+                            rule_id="PY-CRYPTO-001",
+                            title=f"Weak cryptographic hash '{func_name}'",
+                            description="MD5 and SHA-1 are collision-vulnerable and unsafe for security/integrity checks.",
+                            category=AuditCategory.CODE_SECURITY,
+                            severity=Severity.MEDIUM,
+                            confidence=Confidence.HIGH,
+                            status=FindingStatus.SUSPECTED,
+                            file_path=rel_path,
+                            line_start=lineno,
+                            line_end=lineno,
+                            engine_name=self.name,
+                            evidence=[
+                                EvidenceItem(
+                                    evidence_type="code_snippet",
+                                    content_redacted=redact_text(snippet)[:200],
+                                    location=f"{rel_path}:{lineno}",
+                                )
+                            ],
+                            suggested_fix="Use SHA-256/SHA-3 (or Argon2/bcrypt for passwords), or pass usedforsecurity=False if non-security.",
+                            references=[ReferenceItem(ref_type="CWE", ref_value="CWE-328")],
+                        )
+                    )
+
+            elif func_name == "tempfile.mktemp":
+                findings.append(
+                    FindingCreate(
+                        rule_id="PY-TEMP-001",
+                        title="Insecure temporary file creation via tempfile.mktemp()",
+                        description="tempfile.mktemp() is vulnerable to TOCTOU race conditions.",
+                        category=AuditCategory.CODE_SECURITY,
+                        severity=Severity.MEDIUM,
+                        confidence=Confidence.CONFIRMED,
+                        status=FindingStatus.CONFIRMED,
+                        file_path=rel_path,
+                        line_start=lineno,
+                        line_end=lineno,
+                        engine_name=self.name,
+                        evidence=[
+                            EvidenceItem(
+                                evidence_type="code_snippet",
+                                content_redacted=redact_text(snippet)[:200],
+                                location=f"{rel_path}:{lineno}",
+                            )
+                        ],
+                        suggested_fix="Use tempfile.mkstemp() or tempfile.NamedTemporaryFile() instead.",
+                        references=[ReferenceItem(ref_type="CWE", ref_value="CWE-377")],
+                    )
+                )
 
         return findings
 

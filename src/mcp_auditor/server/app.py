@@ -47,8 +47,11 @@ from mcp_auditor.remediation.engine import (
 )
 from mcp_auditor.reporting.generator import render_report
 from mcp_auditor.scanners.external import (
+    BanditAdapter,
+    CheckovAdapter,
     CiscoMcpScannerAdapter,
     GitleaksAdapter,
+    OsvScannerAdapter,
     SemgrepAdapter,
     SnykAgentScanAdapter,
     TrivyAdapter,
@@ -355,8 +358,11 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
         if include_external:
             for adapter in (
                 SemgrepAdapter(),
+                BanditAdapter(),
                 GitleaksAdapter(),
                 TrivyAdapter(),
+                OsvScannerAdapter(),
+                CheckovAdapter(),
                 CiscoMcpScannerAdapter(),
                 SnykAgentScanAdapter(),
             ):
@@ -461,21 +467,32 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
         adapters: list[Any] = [BuiltinCodeScanner()]
         if include_semgrep:
             adapters.append(SemgrepAdapter())
+            adapters.append(BanditAdapter())
         return _run_scoped_adapters(root, "code_security", adapters)
 
     @mcp.tool(
         name="audit_dependencies",
         annotations=_READONLY_ANN,
-        description="Audit dependency manifests and lockfiles for supply-chain risks and CVEs (built-in + optional Trivy).",
+        description="Audit dependency manifests and lockfiles for supply-chain risks and CVEs (built-in + optional Trivy/OSV-Scanner).",
     )
-    def audit_dependencies(project_path: str, include_trivy: bool = True) -> dict[str, Any]:
+    def audit_dependencies(
+        project_path: str,
+        include_trivy: bool = True,
+        include_sbom: bool = False,
+    ) -> dict[str, Any]:
         root = validate_safe_path(project_path)
         if not root.is_dir():
             raise ValueError(f"Project path '{root}' is not a directory.")
         adapters: list[Any] = [BuiltinDependencyAndInfraScanner()]
         if include_trivy:
             adapters.append(TrivyAdapter())
-        return _run_scoped_adapters(root, "dependencies", adapters)
+            adapters.append(OsvScannerAdapter())
+        res = _run_scoped_adapters(root, "dependencies", adapters)
+        if include_sbom:
+            from mcp_auditor.audit.dependencies.builtin_scanner import generate_cyclonedx_sbom
+
+            res["sbom"] = generate_cyclonedx_sbom(root)
+        return res
 
     @mcp.tool(
         name="audit_secrets",
@@ -509,6 +526,7 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
         adapters: list[Any] = [BuiltinInfrastructureScanner()]
         if include_trivy:
             adapters.append(TrivyAdapter())
+            adapters.append(CheckovAdapter())
         return _run_scoped_adapters(root, "infrastructure", adapters)
 
     @mcp.tool(

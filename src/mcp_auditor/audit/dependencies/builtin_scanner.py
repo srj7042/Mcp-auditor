@@ -1,4 +1,4 @@
-"""Built-in dependency manifest and infrastructure configuration scanner."""
+"""Built-in dependency manifest and supply-chain scanner."""
 
 import json
 import re
@@ -24,7 +24,7 @@ from mcp_auditor.security.path_guard import safe_relative_path
 
 
 class BuiltinDependencyAndInfraScanner(ScannerAdapter):
-    """Audits dependency manifests, Dockerfiles, and Compose files without external binaries."""
+    """Audits dependency manifests, lockfiles, and package lifecycle scripts."""
 
     name = "mcp-auditor-builtin-deps-infra"
 
@@ -32,7 +32,7 @@ class BuiltinDependencyAndInfraScanner(ScannerAdapter):
         return True
 
     def get_version(self) -> str | None:
-        return "0.1.0"
+        return "0.2.0"
 
     def scan(self, target: Path, timeout_seconds: int = 120) -> ScannerOutput:
         start = time.monotonic()
@@ -40,7 +40,6 @@ class BuiltinDependencyAndInfraScanner(ScannerAdapter):
         passed = 0
         failed = 0
 
-        # Check for missing lockfiles at project root
         if (target / "package.json").is_file() and not any(
             (target / lf).is_file() for lf in ("package-lock.json", "yarn.lock", "pnpm-lock.yaml")
         ):
@@ -159,97 +158,72 @@ class BuiltinDependencyAndInfraScanner(ScannerAdapter):
                     )
                 else:
                     passed += 1
+
+        scripts = data.get("scripts")
+        if isinstance(scripts, dict):
+            for hook in ("preinstall", "install", "postinstall", "preuninstall"):
+                cmd = str(scripts.get(hook, "") or "")
+                if cmd and re.search(r"(?i)(curl\s|wget\s|\|\s*(sh|bash)|node\s+-e)", cmd):
+                    failed += 1
+                    findings.append(
+                        FindingCreate(
+                            rule_id="DEP-JS-003",
+                            title=f"Suspicious npm lifecycle script '{hook}'",
+                            description=f"Lifecycle script '{hook}' executes network download or inline shell/eval.",
+                            category=AuditCategory.DEPENDENCIES,
+                            severity=Severity.HIGH,
+                            confidence=Confidence.HIGH,
+                            status=FindingStatus.SUSPECTED,
+                            manual_review_required=True,
+                            file_path=rel,
+                            engine_name=self.name,
+                            evidence=[EvidenceItem(evidence_type="manifest_script", content_redacted=f"{hook}: {cmd[:150]}", location=rel)],
+                            suggested_fix="Audit lifecycle scripts and disable untrusted install scripts (--ignore-scripts).",
+                            references=[ReferenceItem(ref_type="CWE", ref_value="CWE-829")],
+                        )
+                    )
+
         return findings, passed, failed
 
-    def _scan_dockerfile(self, path: Path, rel: str) -> tuple[list[FindingCreate], int, int]:
-        findings: list[FindingCreate] = []
-        passed = 0
-        failed = 0
-        try:
-            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-        except OSError:
-            return findings, passed, failed
 
-        has_user = False
-        for idx, raw in enumerate(lines, start=1):
-            line = raw.strip()
-            if not line or line.startswith("#"):
+def generate_cyclonedx_sbom(root: Path) -> dict[str, object]:
+    """Generate a minimal CycloneDX 1.5 SBOM from discovered requirements.txt and package.json."""
+    components: list[dict[str, str]] = []
+    for file_path in iter_project_files(root):
+        if file_path.name == "requirements.txt":
+            for raw in file_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                line = raw.strip()
+                if not line or line.startswith(("#", "-")):
+                    continue
+                name, _, ver = line.partition("==")
+                components.append(
+                    {
+                        "type": "library",
+                        "name": name.strip(),
+                        "version": ver.strip() or "unpinned",
+                        "purl": f"pkg:pypi/{name.strip()}@{ver.strip()}" if ver else f"pkg:pypi/{name.strip()}",
+                    }
+                )
+        elif file_path.name == "package.json":
+            try:
+                data = json.loads(file_path.read_text(encoding="utf-8", errors="replace"))
+                for sec in ("dependencies", "devDependencies"):
+                    deps = data.get(sec)
+                    if isinstance(deps, dict):
+                        for pkg, ver in deps.items():
+                            components.append(
+                                {
+                                    "type": "library",
+                                    "name": str(pkg),
+                                    "version": str(ver),
+                                    "purl": f"pkg:npm/{pkg}@{ver}",
+                                }
+                            )
+            except (OSError, json.JSONDecodeError):
                 continue
-            upper = line.upper()
-            if upper.startswith("FROM ") and (":latest" in line.lower() or ":" not in line.split()[1]):
-                failed += 1
-                findings.append(
-                    FindingCreate(
-                        rule_id="INFRA-DOCKER-001",
-                        title="Dockerfile uses unpinned or ':latest' base image",
-                        description="Using ':latest' or untagged base images breaks reproducible builds and can introduce vulnerabilities.",
-                        category=AuditCategory.INFRASTRUCTURE,
-                        severity=Severity.MEDIUM,
-                        confidence=Confidence.CONFIRMED,
-                        status=FindingStatus.CONFIRMED,
-                        file_path=rel,
-                        line_start=idx,
-                        line_end=idx,
-                        engine_name=self.name,
-                        evidence=[EvidenceItem(evidence_type="dockerfile", content_redacted=line, location=f"{rel}:{idx}")],
-                        suggested_fix="Pin the base image to an explicit version tag or SHA256 digest.",
-                    )
-                )
-            if upper.startswith("USER ") and not re.match(r"(?i)^USER\s+(root|0)\b", line):
-                has_user = True
-
-        if lines and not has_user:
-            failed += 1
-            findings.append(
-                FindingCreate(
-                    rule_id="INFRA-DOCKER-002",
-                    title="Dockerfile does not specify a non-root USER",
-                    description="Containers running as root increase blast radius if the application is compromised.",
-                    category=AuditCategory.INFRASTRUCTURE,
-                    severity=Severity.MEDIUM,
-                    confidence=Confidence.HIGH,
-                    status=FindingStatus.CONFIRMED,
-                    file_path=rel,
-                    engine_name=self.name,
-                    evidence=[EvidenceItem(evidence_type="dockerfile", content_redacted="Missing non-root USER instruction", location=rel)],
-                    suggested_fix="Create and switch to a non-root USER before ENTRYPOINT/CMD.",
-                    references=[ReferenceItem(ref_type="CWE", ref_value="CWE-250")],
-                )
-            )
-        else:
-            passed += 1
-
-        return findings, passed, failed
-
-    def _scan_compose(self, path: Path, rel: str) -> tuple[list[FindingCreate], int, int]:
-        findings: list[FindingCreate] = []
-        passed = 0
-        failed = 0
-        try:
-            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-        except OSError:
-            return findings, passed, failed
-
-        for idx, raw in enumerate(lines, start=1):
-            if re.search(r"privileged:\s*true", raw, re.IGNORECASE):
-                failed += 1
-                findings.append(
-                    FindingCreate(
-                        rule_id="INFRA-COMPOSE-001",
-                        title="Docker Compose service runs with privileged: true",
-                        description="Privileged containers disable Linux isolation boundaries and grant near-host root access.",
-                        category=AuditCategory.INFRASTRUCTURE,
-                        severity=Severity.HIGH,
-                        confidence=Confidence.CONFIRMED,
-                        status=FindingStatus.CONFIRMED,
-                        file_path=rel,
-                        line_start=idx,
-                        line_end=idx,
-                        engine_name=self.name,
-                        evidence=[EvidenceItem(evidence_type="compose", content_redacted=raw.strip(), location=f"{rel}:{idx}")],
-                        suggested_fix="Remove privileged: true and grant only specific Linux capabilities if required.",
-                    )
-                )
-        if failed == 0:
-            passed += 1
-        return findings, passed, failed
+    return {
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.5",
+        "version": 1,
+        "components": components,
+    }

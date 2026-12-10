@@ -373,3 +373,270 @@ class SnykAgentScanAdapter(ScannerAdapter):
                 "Snyk Agent Scan ('snyk-agent-scan' / 'mcp-scan') is not installed."
             )
         return self.unavailable_output("Snyk Agent Scan invocation requires explicit configuration.")
+
+
+class BanditAdapter(ScannerAdapter):
+    name = "bandit"
+
+    def is_available(self) -> bool:
+        return find_binary("bandit") is not None
+
+    def get_version(self) -> str | None:
+        if not self.is_available():
+            return None
+        res = run_safe_subprocess(["bandit", "--version"], timeout_seconds=10)
+        return res.stdout.splitlines()[0].strip() if res.returncode == 0 and res.stdout else None
+
+    def parse_output(self, raw_json: str, target: Path) -> list[FindingCreate]:
+        payload = json.loads(raw_json or "{}")
+        findings: list[FindingCreate] = []
+        for item in payload.get("results", []):
+            sev = _SEVERITY_MAP.get(str(item.get("issue_severity", "MEDIUM")).upper(), Severity.MEDIUM)
+            raw_path = Path(item.get("filename", ""))
+            rel_path = safe_relative_path(raw_path, target) if raw_path.is_absolute() else str(raw_path)
+            line_no = item.get("line_number")
+            cwe = item.get("issue_cwe", {}).get("id")
+            findings.append(
+                FindingCreate(
+                    rule_id=str(item.get("test_id", "BANDIT")),
+                    title=str(item.get("issue_text", "Bandit security issue"))[:250],
+                    description=f"{item.get('test_name', '')}: {item.get('issue_text', '')}",
+                    category=AuditCategory.CODE_SECURITY,
+                    severity=sev,
+                    confidence=Confidence.HIGH,
+                    status=FindingStatus.SUSPECTED,
+                    file_path=rel_path,
+                    line_start=line_no,
+                    line_end=line_no,
+                    engine_name=self.name,
+                    evidence=[
+                        EvidenceItem(
+                            evidence_type="code_snippet",
+                            content_redacted=redact_text(str(item.get("code", "")))[:300],
+                            location=f"{rel_path}:{line_no}",
+                        )
+                    ],
+                    references=[ReferenceItem(ref_type="CWE", ref_value=f"CWE-{cwe}")] if cwe else [],
+                )
+            )
+        return findings
+
+    def scan(self, target: Path, timeout_seconds: int = 120) -> ScannerOutput:
+        if not self.is_available():
+            return self.unavailable_output()
+        res = run_safe_subprocess(
+            ["bandit", "-r", str(target), "-f", "json", "-q"],
+            cwd=target,
+            timeout_seconds=timeout_seconds,
+        )
+        if res.timed_out:
+            return ScannerOutput(
+                engine=EngineExecutionRecord(
+                    engine_name=self.name,
+                    status=EngineStatus.TIMED_OUT,
+                    duration_ms=res.duration_ms,
+                    error_message="Bandit scan timed out.",
+                ),
+                checks_skipped=1,
+            )
+        try:
+            findings = self.parse_output(res.stdout, target)
+        except json.JSONDecodeError:
+            return ScannerOutput(
+                engine=EngineExecutionRecord(
+                    engine_name=self.name,
+                    status=EngineStatus.FAILED,
+                    duration_ms=res.duration_ms,
+                    error_message=res.stderr or "Failed to parse Bandit JSON output.",
+                ),
+                checks_skipped=1,
+            )
+        return ScannerOutput(
+            engine=EngineExecutionRecord(
+                engine_name=self.name,
+                engine_version=self.get_version(),
+                status=EngineStatus.COMPLETED,
+                duration_ms=res.duration_ms,
+            ),
+            findings=findings,
+            checks_failed=len(findings),
+            checks_passed=1 if not findings else 0,
+        )
+
+
+class OsvScannerAdapter(ScannerAdapter):
+    name = "osv-scanner"
+
+    def is_available(self) -> bool:
+        return find_binary("osv-scanner") is not None
+
+    def get_version(self) -> str | None:
+        if not self.is_available():
+            return None
+        res = run_safe_subprocess(["osv-scanner", "--version"], timeout_seconds=10)
+        return res.stdout.splitlines()[0].strip() if res.returncode == 0 and res.stdout else None
+
+    def parse_output(self, raw_json: str, target: Path) -> list[FindingCreate]:
+        payload = json.loads(raw_json or "{}")
+        findings: list[FindingCreate] = []
+        for res_item in payload.get("results", []):
+            src_path = str(res_item.get("source", {}).get("path", ""))
+            rel_path = safe_relative_path(Path(src_path), target) if src_path and Path(src_path).is_absolute() else src_path
+            for pkg_entry in res_item.get("packages", []):
+                pkg_info = pkg_entry.get("package", {})
+                pkg_name = str(pkg_info.get("name", ""))
+                pkg_ver = str(pkg_info.get("version", ""))
+                for vuln in pkg_entry.get("vulnerabilities", []):
+                    vid = str(vuln.get("id", "OSV"))
+                    findings.append(
+                        FindingCreate(
+                            rule_id=vid,
+                            title=f"{vid} in {pkg_name} ({pkg_ver})",
+                            description=str(vuln.get("summary") or vuln.get("details") or vid)[:400],
+                            category=AuditCategory.DEPENDENCIES,
+                            severity=Severity.HIGH,
+                            confidence=Confidence.CONFIRMED,
+                            status=FindingStatus.CONFIRMED,
+                            file_path=rel_path or None,
+                            engine_name=self.name,
+                            evidence=[
+                                EvidenceItem(
+                                    evidence_type="osv_vuln",
+                                    content_redacted=f"{pkg_name}=={pkg_ver} ({vid})",
+                                    location=rel_path,
+                                )
+                            ],
+                        )
+                    )
+        return findings
+
+    def scan(self, target: Path, timeout_seconds: int = 120) -> ScannerOutput:
+        if not self.is_available():
+            return self.unavailable_output()
+        res = run_safe_subprocess(
+            ["osv-scanner", "--format", "json", "-r", str(target)],
+            cwd=target,
+            timeout_seconds=timeout_seconds,
+        )
+        if res.timed_out:
+            return ScannerOutput(
+                engine=EngineExecutionRecord(
+                    engine_name=self.name,
+                    status=EngineStatus.TIMED_OUT,
+                    duration_ms=res.duration_ms,
+                    error_message="OSV-Scanner timed out.",
+                ),
+                checks_skipped=1,
+            )
+        try:
+            findings = self.parse_output(res.stdout, target)
+        except json.JSONDecodeError:
+            return ScannerOutput(
+                engine=EngineExecutionRecord(
+                    engine_name=self.name,
+                    status=EngineStatus.FAILED,
+                    duration_ms=res.duration_ms,
+                    error_message=res.stderr or "Failed to parse OSV-Scanner JSON output.",
+                ),
+                checks_skipped=1,
+            )
+        return ScannerOutput(
+            engine=EngineExecutionRecord(
+                engine_name=self.name,
+                engine_version=self.get_version(),
+                status=EngineStatus.COMPLETED,
+                duration_ms=res.duration_ms,
+            ),
+            findings=findings,
+            checks_failed=len(findings),
+            checks_passed=1 if not findings else 0,
+        )
+
+
+class CheckovAdapter(ScannerAdapter):
+    name = "checkov"
+
+    def is_available(self) -> bool:
+        return find_binary("checkov") is not None
+
+    def get_version(self) -> str | None:
+        if not self.is_available():
+            return None
+        res = run_safe_subprocess(["checkov", "--version"], timeout_seconds=10)
+        return res.stdout.strip() if res.returncode == 0 else None
+
+    def parse_output(self, raw_json: str) -> list[FindingCreate]:
+        payload = json.loads(raw_json or "{}")
+        blocks = payload if isinstance(payload, list) else [payload]
+        findings: list[FindingCreate] = []
+        for blk in blocks:
+            failed_checks = blk.get("results", {}).get("failed_checks", [])
+            for chk in failed_checks:
+                chk_id = str(chk.get("check_id", "CKV"))
+                file_path = str(chk.get("file_path", "")).lstrip("/")
+                line_range = chk.get("file_line_range") or [1, 1]
+                findings.append(
+                    FindingCreate(
+                        rule_id=chk_id,
+                        title=str(chk.get("check_name", chk_id))[:250],
+                        description=str(chk.get("check_name", "")),
+                        category=AuditCategory.INFRASTRUCTURE,
+                        severity=Severity.MEDIUM,
+                        confidence=Confidence.HIGH,
+                        status=FindingStatus.CONFIRMED,
+                        file_path=file_path or None,
+                        line_start=line_range[0] if line_range else None,
+                        line_end=line_range[1] if len(line_range) > 1 else None,
+                        engine_name=self.name,
+                        evidence=[
+                            EvidenceItem(
+                                evidence_type="iac_check",
+                                content_redacted=f"{chk_id}: {chk.get('resource', '')}",
+                                location=file_path,
+                            )
+                        ],
+                    )
+                )
+        return findings
+
+    def scan(self, target: Path, timeout_seconds: int = 120) -> ScannerOutput:
+        if not self.is_available():
+            return self.unavailable_output()
+        res = run_safe_subprocess(
+            ["checkov", "-d", str(target), "--output", "json", "--quiet", "--compact"],
+            cwd=target,
+            timeout_seconds=timeout_seconds,
+        )
+        if res.timed_out:
+            return ScannerOutput(
+                engine=EngineExecutionRecord(
+                    engine_name=self.name,
+                    status=EngineStatus.TIMED_OUT,
+                    duration_ms=res.duration_ms,
+                    error_message="Checkov scan timed out.",
+                ),
+                checks_skipped=1,
+            )
+        try:
+            findings = self.parse_output(res.stdout)
+        except json.JSONDecodeError:
+            return ScannerOutput(
+                engine=EngineExecutionRecord(
+                    engine_name=self.name,
+                    status=EngineStatus.FAILED,
+                    duration_ms=res.duration_ms,
+                    error_message=res.stderr or "Failed to parse Checkov JSON output.",
+                ),
+                checks_skipped=1,
+            )
+        return ScannerOutput(
+            engine=EngineExecutionRecord(
+                engine_name=self.name,
+                engine_version=self.get_version(),
+                status=EngineStatus.COMPLETED,
+                duration_ms=res.duration_ms,
+            ),
+            findings=findings,
+            checks_failed=len(findings),
+            checks_passed=1 if not findings else 0,
+        )
