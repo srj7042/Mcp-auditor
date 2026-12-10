@@ -1,13 +1,25 @@
 """Controlled remediation engine with patch preview, approval gate, backup, and rollback."""
 
 import difflib
+import hashlib
 import shutil
+from datetime import UTC, datetime
 from pathlib import Path
 
 from mcp_auditor.core.enums import SafetyLevel
-from mcp_auditor.database.models import Finding, RemediationAction
+from mcp_auditor.database.models import Finding, FixApproval, RemediationAction
 from mcp_auditor.database.repository import AuditorRepository
 from mcp_auditor.security.path_guard import validate_safe_path
+
+
+def sha256_text(text: str) -> str:
+    """Compute SHA-256 hex digest of UTF-8 text."""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def sha256_file(path: Path) -> str:
+    """Compute SHA-256 hex digest of a file's raw bytes."""
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def classify_safety(finding: Finding) -> SafetyLevel:
@@ -60,6 +72,47 @@ def generate_patch_for_finding(finding: Finding, project_root: Path) -> tuple[st
     return diff, "Generated unified diff patch preview."
 
 
+def _select_valid_approval(
+    action: RemediationAction,
+    target: Path,
+) -> FixApproval:
+    """Validate that an unused, unexpired, content-bound approval exists for this action."""
+    now = datetime.now(UTC)
+    approved_records = [a for a in action.approvals if a.decision == "approved"]
+    if not approved_records:
+        raise PermissionError(
+            f"Remediation action '{action.id}' has no 'approved' record in fix_approvals. "
+            "Explicit human approval is required before modifying any file."
+        )
+
+    approval = approved_records[-1]
+    if approval.consumed_at is not None:
+        raise PermissionError(
+            f"Approval '{approval.id}' for action '{action.id}' has already been consumed (single-use)."
+        )
+    if approval.expires_at is not None:
+        exp = approval.expires_at
+        if exp.tzinfo is None:
+            exp = exp.replace(tzinfo=UTC)
+        if exp < now:
+            raise PermissionError(f"Approval '{approval.id}' has expired.")
+
+    if approval.resolved_path and approval.resolved_path != str(target):
+        raise PermissionError(
+            f"Target path mismatch: approved '{approval.resolved_path}', current '{target}'."
+        )
+
+    current_patch_hash = sha256_text(action.proposed_patch or "")
+    if approval.patch_sha256 and approval.patch_sha256 != current_patch_hash:
+        raise PermissionError("Proposed patch has changed since approval was granted.")
+
+    current_file_hash = sha256_file(target)
+    if approval.file_sha256 and approval.file_sha256 != current_file_hash:
+        raise PermissionError("Target file was modified after approval was granted.")
+
+    return approval
+
+
 def apply_approved_action(
     repo: AuditorRepository,
     action: RemediationAction,
@@ -67,19 +120,14 @@ def apply_approved_action(
     backups_dir: Path,
 ) -> dict[str, str]:
     """Apply a remediation action ONLY if explicitly approved, creating a backup first."""
-    is_approved = any(a.decision == "approved" for a in action.approvals)
-    if not is_approved:
-        raise PermissionError(
-            f"Remediation action '{action.id}' has no 'approved' record in fix_approvals. "
-            "Explicit user approval is required before modifying any file."
-        )
-
     if not action.target_file:
         raise ValueError("Remediation action has no target_file.")
 
     target = validate_safe_path(project_root / action.target_file, allowed_root=project_root)
     if not target.is_file():
         raise FileNotFoundError(f"Target file '{target}' does not exist.")
+
+    approval = _select_valid_approval(action, target)
 
     # Create backup before modifying
     backup_file = backups_dir / f"{action.id}_{target.name}.bak"
@@ -105,6 +153,7 @@ def apply_approved_action(
         raise ValueError("Target file content no longer matches expected pattern; aborting apply.")
 
     target.write_text(updated, encoding="utf-8")
+    approval.consumed_at = datetime.now(UTC)
     action.status = "applied"
     repo.log_history(
         "remediation_action",

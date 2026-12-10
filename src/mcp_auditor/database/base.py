@@ -44,10 +44,40 @@ class DatabaseManager:
         )
 
     def init_db(self) -> None:
-        """Create tables if they do not exist."""
+        """Create tables if they do not exist and run lightweight SQLite column migrations."""
         import mcp_auditor.database.models  # noqa: F401
 
         Base.metadata.create_all(self.engine)
+        if self.database_url.startswith("sqlite"):
+            self._migrate_sqlite_columns()
+
+    def _migrate_sqlite_columns(self) -> None:
+        """Add new columns to existing SQLite tables without losing data."""
+        migrations = {
+            "fix_approvals": [
+                ("patch_sha256", "VARCHAR(64)"),
+                ("file_sha256", "VARCHAR(64)"),
+                ("resolved_path", "TEXT"),
+                ("expires_at", "DATETIME"),
+                ("consumed_at", "DATETIME"),
+                ("pending_code", "VARCHAR(16)"),
+            ],
+            "remediation_actions": [
+                ("patched_file_sha256", "VARCHAR(64)"),
+                ("backup_sha256", "VARCHAR(64)"),
+            ],
+        }
+        with self.engine.begin() as conn:
+            for table, cols in migrations.items():
+                existing = {
+                    row[1]
+                    for row in conn.exec_driver_sql(f"PRAGMA table_info({table})").fetchall()  # noqa: S608
+                }
+                for col_name, col_type in cols:
+                    if col_name not in existing:
+                        conn.exec_driver_sql(
+                            f"ALTER TABLE {table} ADD COLUMN {col_name} {col_type}"
+                        )
 
     @contextmanager
     def session(self) -> Iterator[Session]:

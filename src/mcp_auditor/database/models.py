@@ -235,9 +235,15 @@ class FixApproval(Base):
         nullable=False,
         index=True,
     )
-    decision: Mapped[str] = mapped_column(String(32), nullable=False)  # approved | rejected
+    decision: Mapped[str] = mapped_column(String(32), nullable=False)  # pending | approved | rejected
     approver: Mapped[str] = mapped_column(String(128), default="user")
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    patch_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    file_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    resolved_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    pending_code: Mapped[str | None] = mapped_column(String(16), nullable=True)
     decided_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
     action: Mapped["RemediationAction"] = relationship(back_populates="approvals")

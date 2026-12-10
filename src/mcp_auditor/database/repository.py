@@ -247,13 +247,28 @@ class AuditorRepository:
         return self.session.scalar(stmt)
 
     def record_approval(
-        self, action_id: str, decision: str, approver: str = "user", notes: str | None = None
+        self,
+        action_id: str,
+        decision: str,
+        approver: str = "user",
+        notes: str | None = None,
+        *,
+        patch_sha256: str | None = None,
+        file_sha256: str | None = None,
+        resolved_path: str | None = None,
+        expires_at: datetime | None = None,
+        pending_code: str | None = None,
     ) -> FixApproval:
         approval = FixApproval(
             action_id=action_id,
             decision=decision,
             approver=approver,
             notes=notes,
+            patch_sha256=patch_sha256,
+            file_sha256=file_sha256,
+            resolved_path=resolved_path,
+            expires_at=expires_at,
+            pending_code=pending_code,
         )
         self.session.add(approval)
         self.log_history("remediation_action", action_id, f"approval_{decision}", {"approver": approver})

@@ -1,5 +1,6 @@
 """MCP Auditor server entrypoint and tool definitions (official Python MCP SDK 2.x)."""
 
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +34,8 @@ from mcp_auditor.remediation.engine import (
     classify_safety,
     generate_patch_for_finding,
     rollback_action,
+    sha256_file,
+    sha256_text,
 )
 from mcp_auditor.reporting.generator import render_report
 from mcp_auditor.scanners.external import (
@@ -950,7 +953,28 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
             action = repo.get_remediation_action(action_id)
             if not action:
                 raise ValueError(f"RemediationAction '{action_id}' not found.")
-            approval = repo.record_approval(action_id, decision, approver=approver, notes=notes)
+            finding = repo.get_finding(action.finding_id)
+            patch_hash = sha256_text(action.proposed_patch or "")
+            file_hash: str | None = None
+            resolved_path: str | None = None
+            if finding and action.target_file:
+                scan_run = repo.get_scan_run(finding.scan_run_id)
+                if scan_run and scan_run.project and scan_run.project.root_path:
+                    root = validate_safe_path(scan_run.project.root_path)
+                    target = validate_safe_path(root / action.target_file, allowed_root=root)
+                    if target.is_file():
+                        file_hash = sha256_file(target)
+                        resolved_path = str(target)
+            approval = repo.record_approval(
+                action_id,
+                decision,
+                approver=approver,
+                notes=notes,
+                patch_sha256=patch_hash,
+                file_sha256=file_hash,
+                resolved_path=resolved_path,
+                expires_at=datetime.now(UTC) + timedelta(hours=1),
+            )
             return {
                 "approval_id": approval.id,
                 "action_id": action_id,
