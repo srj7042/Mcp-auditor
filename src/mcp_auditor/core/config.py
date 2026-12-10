@@ -33,6 +33,7 @@ class AuditorConfig(BaseModel):
     def backups_dir(self) -> Path:
         path = self.data_dir / "backups"
         path.mkdir(parents=True, exist_ok=True)
+        path.chmod(0o700)
         return path
 
     def reports_dir(self) -> Path:

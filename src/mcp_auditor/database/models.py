@@ -215,6 +215,8 @@ class RemediationAction(Base):
     verification_procedure: Mapped[str] = mapped_column(Text, default="")
     status: Mapped[str] = mapped_column(String(32), default="proposed")
     backup_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    patched_file_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    backup_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     plan: Mapped["RemediationPlan"] = relationship(back_populates="actions")
     approvals: Mapped[list["FixApproval"]] = relationship(

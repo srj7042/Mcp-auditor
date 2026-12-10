@@ -2,7 +2,9 @@
 
 import difflib
 import hashlib
+import os
 import shutil
+import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -20,6 +22,23 @@ def sha256_text(text: str) -> str:
 def sha256_file(path: Path) -> str:
     """Compute SHA-256 hex digest of a file's raw bytes."""
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _atomic_write_bytes(target: Path, data: bytes, mode: int) -> None:
+    """Write bytes atomically via same-directory temp file, fsync, chmod, and os.replace."""
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", dir=str(target.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp_path, mode)
+        os.replace(tmp_path, target)
+    except Exception:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def classify_safety(finding: Finding) -> SafetyLevel:
@@ -129,10 +148,14 @@ def apply_approved_action(
 
     approval = _select_valid_approval(action, target)
 
-    # Create backup before modifying
+    # Create backup before modifying with 0700 dir / 0600 file permissions
+    backups_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(backups_dir, 0o700)
     backup_file = backups_dir / f"{action.id}_{target.name}.bak"
     shutil.copy2(target, backup_file)
+    os.chmod(backup_file, 0o600)
     action.backup_path = str(backup_file)
+    action.backup_sha256 = sha256_file(backup_file)
 
     finding = repo.get_finding(action.finding_id)
     if not finding:
@@ -152,7 +175,9 @@ def apply_approved_action(
     if updated == original:
         raise ValueError("Target file content no longer matches expected pattern; aborting apply.")
 
-    target.write_text(updated, encoding="utf-8")
+    orig_mode = target.stat().st_mode & 0o777
+    _atomic_write_bytes(target, updated.encode("utf-8"), orig_mode)
+    action.patched_file_sha256 = sha256_file(target)
     approval.consumed_at = datetime.now(UTC)
     action.status = "applied"
     repo.log_history(
@@ -164,8 +189,14 @@ def apply_approved_action(
     return {"status": "applied", "target_file": action.target_file, "backup_path": str(backup_file)}
 
 
-def rollback_action(repo: AuditorRepository, action: RemediationAction, project_root: Path) -> dict[str, str]:
-    """Restore the target file from its pre-edit backup."""
+def rollback_action(
+    repo: AuditorRepository,
+    action: RemediationAction,
+    project_root: Path,
+    *,
+    force: bool = False,
+) -> dict[str, str]:
+    """Restore the target file from its pre-edit backup after verifying hashes."""
     if not action.backup_path or not action.target_file:
         raise ValueError("Cannot rollback: missing backup_path or target_file.")
 
@@ -173,8 +204,22 @@ def rollback_action(repo: AuditorRepository, action: RemediationAction, project_
     if not backup.is_file():
         raise FileNotFoundError(f"Backup file '{backup}' not found.")
 
+    if action.backup_sha256 and sha256_file(backup) != action.backup_sha256:
+        raise PermissionError("Backup file integrity check failed (SHA-256 mismatch); aborting rollback.")
+
     target = validate_safe_path(project_root / action.target_file, allowed_root=project_root)
-    shutil.copy2(backup, target)
+    if (
+        target.is_file()
+        and action.patched_file_sha256
+        and sha256_file(target) != action.patched_file_sha256
+        and not force
+    ):
+        raise PermissionError(
+            "Target file was modified after patch was applied; refusing to overwrite later edits without force=True."
+        )
+
+    orig_mode = target.stat().st_mode & 0o777 if target.exists() else 0o644
+    _atomic_write_bytes(target, backup.read_bytes(), orig_mode)
     action.status = "rolled_back"
     repo.log_history("remediation_action", action.id, "rolled_back", {"target_file": action.target_file})
     return {"status": "rolled_back", "target_file": action.target_file}
