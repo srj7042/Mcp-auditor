@@ -1,0 +1,131 @@
+"""Controlled remediation engine with patch preview, approval gate, backup, and rollback."""
+
+import difflib
+import shutil
+from pathlib import Path
+
+from mcp_auditor.core.enums import SafetyLevel
+from mcp_auditor.database.models import Finding, RemediationAction
+from mcp_auditor.database.repository import AuditorRepository
+from mcp_auditor.security.path_guard import validate_safe_path
+
+
+def classify_safety(finding: Finding) -> SafetyLevel:
+    """Classify remediation safety level based on category and rule."""
+    if finding.category in ("privacy", "compliance", "dark_patterns") or finding.manual_review_required:
+        return SafetyLevel.MANUAL
+    if finding.category in ("secrets", "infrastructure") or finding.rule_id.startswith(("PY-SQLI", "PY-CMD")):
+        return SafetyLevel.HIGH_RISK
+    if finding.rule_id in ("PY-DESER-002", "CODE-DBG-001", "INFRA-DOCKER-001"):
+        return SafetyLevel.SAFE
+    return SafetyLevel.REVIEW_REQUIRED
+
+
+def generate_patch_for_finding(finding: Finding, project_root: Path) -> tuple[str | None, str]:
+    """Generate a unified diff preview for supported deterministic fixes."""
+    if not finding.file_path:
+        return None, "No target file associated with finding."
+
+    try:
+        target = validate_safe_path(project_root / finding.file_path, allowed_root=project_root)
+    except ValueError as exc:
+        return None, str(exc)
+
+    if not target.is_file():
+        return None, f"Target file '{finding.file_path}' not found."
+
+    original = target.read_text(encoding="utf-8", errors="replace")
+    updated = original
+
+    if finding.rule_id == "PY-DESER-002":
+        updated = original.replace("yaml.load(", "yaml.safe_load(")
+    elif finding.rule_id == "CODE-DBG-001":
+        updated = original.replace("DEBUG = True", "DEBUG = False").replace("debug=True", "debug=False")
+    elif finding.rule_id == "INFRA-DOCKER-002" and "USER " not in original:
+        updated = original.rstrip() + "\nUSER nobody\n"
+    else:
+        return None, "Automatic patch generation not supported for this rule; manual remediation required."
+
+    if updated == original:
+        return None, "Pattern not matched verbatim for safe automatic patching."
+
+    diff = "".join(
+        difflib.unified_diff(
+            original.splitlines(keepends=True),
+            updated.splitlines(keepends=True),
+            fromfile=f"a/{finding.file_path}",
+            tofile=f"b/{finding.file_path}",
+        )
+    )
+    return diff, "Generated unified diff patch preview."
+
+
+def apply_approved_action(
+    repo: AuditorRepository,
+    action: RemediationAction,
+    project_root: Path,
+    backups_dir: Path,
+) -> dict[str, str]:
+    """Apply a remediation action ONLY if explicitly approved, creating a backup first."""
+    is_approved = any(a.decision == "approved" for a in action.approvals)
+    if not is_approved:
+        raise PermissionError(
+            f"Remediation action '{action.id}' has no 'approved' record in fix_approvals. "
+            "Explicit user approval is required before modifying any file."
+        )
+
+    if not action.target_file:
+        raise ValueError("Remediation action has no target_file.")
+
+    target = validate_safe_path(project_root / action.target_file, allowed_root=project_root)
+    if not target.is_file():
+        raise FileNotFoundError(f"Target file '{target}' does not exist.")
+
+    # Create backup before modifying
+    backup_file = backups_dir / f"{action.id}_{target.name}.bak"
+    shutil.copy2(target, backup_file)
+    action.backup_path = str(backup_file)
+
+    finding = repo.get_finding(action.finding_id)
+    if not finding:
+        raise ValueError(f"Associated finding '{action.finding_id}' not found.")
+
+    original = target.read_text(encoding="utf-8", errors="replace")
+    updated = original
+    if finding.rule_id == "PY-DESER-002":
+        updated = original.replace("yaml.load(", "yaml.safe_load(")
+    elif finding.rule_id == "CODE-DBG-001":
+        updated = original.replace("DEBUG = True", "DEBUG = False").replace("debug=True", "debug=False")
+    elif finding.rule_id == "INFRA-DOCKER-002" and "USER " not in original:
+        updated = original.rstrip() + "\nUSER nobody\n"
+    else:
+        raise ValueError("Automatic apply is only supported for deterministic patchable rules.")
+
+    if updated == original:
+        raise ValueError("Target file content no longer matches expected pattern; aborting apply.")
+
+    target.write_text(updated, encoding="utf-8")
+    action.status = "applied"
+    repo.log_history(
+        "remediation_action",
+        action.id,
+        "applied",
+        {"target_file": action.target_file, "backup_path": str(backup_file)},
+    )
+    return {"status": "applied", "target_file": action.target_file, "backup_path": str(backup_file)}
+
+
+def rollback_action(repo: AuditorRepository, action: RemediationAction, project_root: Path) -> dict[str, str]:
+    """Restore the target file from its pre-edit backup."""
+    if not action.backup_path or not action.target_file:
+        raise ValueError("Cannot rollback: missing backup_path or target_file.")
+
+    backup = Path(action.backup_path)
+    if not backup.is_file():
+        raise FileNotFoundError(f"Backup file '{backup}' not found.")
+
+    target = validate_safe_path(project_root / action.target_file, allowed_root=project_root)
+    shutil.copy2(backup, target)
+    action.status = "rolled_back"
+    repo.log_history("remediation_action", action.id, "rolled_back", {"target_file": action.target_file})
+    return {"status": "rolled_back", "target_file": action.target_file}

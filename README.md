@@ -1,0 +1,103 @@
+# MCP Auditor
+
+AI-Powered MCP Security, Application Auditing, Website Compliance & Automated Remediation Platform (Apache-2.0).
+
+## Implemented Capabilities
+
+- **MCP Infrastructure Auditing**:
+  - `audit_mcp_config`: Parses `.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`, `claude_desktop_config.json`, etc., flagging shell execution (`bash`/`sh`), unpinned `npx -y`/`uvx` packages, hardcoded secrets in `env`, and unencrypted remote `http://` transports.
+  - `audit_mcp_tools`: Inspects tool definitions/descriptions for prompt injection, tool poisoning indicators, and high-privilege capabilities (`SUSPECTED` + `manual_review_required`).
+- **Application, Code, Secrets, Dependencies & Infra**:
+  - `discover_project_targets`, `audit_project`, `audit_code_security`, `audit_dependencies`, `audit_secrets` (working tree + Git commit history), `audit_infrastructure` (Dockerfile, Compose, GitHub Actions, Terraform), and `audit_production_readiness`.
+  - Modular external scanner adapters (`Semgrep`, `Gitleaks`, `Trivy`, `Cisco MCP Scanner`, `Snyk Agent Scan`, `OWASP ZAP`, `Lighthouse`) that run when installed and report `unavailable` honestly when absent.
+- **Website Security, Privacy, Legal Compliance & Quality**:
+  - `audit_website` & `audit_website_headers` (HTTPS/HSTS, CSP, cookies, CORS, exposed `.env`/`.git`, mixed content).
+  - `audit_website_privacy` (Privacy Policy links, pre-selected consent boxes, un-gated trackers, form data-use notices).
+  - `audit_website_compliance` (Indian DPDP Act 2023, IT Act 2000, Consumer Protection E-Commerce Rules 2020, and Razorpay readiness checklist — produces `INPUT_REQUIRED` findings without fabricating details).
+  - `audit_dark_patterns`, `audit_accessibility` (WCAG 2.2 AA), and `audit_performance_seo`.
+- **Controlled Remediation & Reporting**:
+  - `generate_fix_plan` → `preview_fix` → `approve_fix` → `apply_approved_fix` → `verify_fix` → `rollback_fix`.
+  - `generate_audit_report` (`json`, `markdown`, `html`, `sarif`), `get_audit_status`, `get_audit_findings`, and `compare_audit_runs`.
+
+---
+
+## Quick Start & Installation
+
+```bash
+# 1. Install dependencies locally
+uv sync
+
+# 2. (Optional) Install the `mcp-auditor` CLI globally
+uv tool install --editable .
+
+# 3. Verify tests
+.venv/bin/pytest -v
+```
+
+### Connect to Your MCP Client
+
+Add this to your MCP client config (Antigravity `~/.gemini/antigravity/mcp_config.json`, Claude Code `~/.claude.json`, Cursor `.cursor/mcp.json`, or VS Code):
+
+```json
+{
+  "mcpServers": {
+    "mcp-auditor": {
+      "command": "/Users/surajjaiswal/.local/bin/mcp-auditor",
+      "args": []
+    }
+  }
+}
+```
+
+*(Or point `"command"` to `"/path/to/MCP Auditor/.venv/bin/mcp-auditor"` if not installed globally.)*
+
+---
+
+## How to Use
+
+Once connected to your AI coding agent, you can ask it in natural language or invoke tools directly:
+
+### 1. Audit a Local Project
+Ask your agent:
+> *"Run `audit_project` on `/path/to/my-app` and summarize the Critical and High findings."*
+
+Tool call:
+```json
+{ "project_path": "/path/to/my-app", "include_external": true }
+```
+
+### 2. Audit Your MCP Configurations
+Ask your agent:
+> *"Audit my MCP config at `/path/to/.mcp.json` using `audit_mcp_config`."*
+
+Tool call:
+```json
+{ "config_path": "/path/to/.mcp.json" }
+```
+
+### 3. Audit a Local Dev Server or Authorized Website
+Website tools require `authorized: true`. Localhost/loopback URLs additionally require `allow_local: true` (SSRF protection):
+> *"Audit `http://127.0.0.1:3000` for security headers, privacy, India compliance/Razorpay readiness, and accessibility."*
+
+Tool calls:
+```json
+// Security headers, cookies, CORS, exposed .env/.git
+{ "url": "http://127.0.0.1:3000", "authorized": true, "allow_local": true }
+
+// India legal & Razorpay readiness checklist
+{ "url": "http://127.0.0.1:3000", "authorized": true, "allow_local": true, "check_razorpay_readiness": true }
+```
+
+### 4. Generate a Report (SARIF / HTML / Markdown / JSON)
+```json
+{ "scan_run_id": "<scan_run_id>", "report_format": "sarif", "save_to_file": true }
+```
+Saved reports and SQLite history are stored in `~/.mcp-auditor/`.
+
+### 5. Fix Findings Safely (Approval + Backup + Verification)
+1. **Plan**: `generate_fix_plan` with `{"scan_run_id": "<scan_run_id>"}`
+2. **Preview**: `preview_fix` with `{"action_id": "<action_id>"}`
+3. **Approve**: `approve_fix` with `{"action_id": "<action_id>", "decision": "approved", "approver": "your-name"}`
+4. **Apply**: `apply_approved_fix` with `{"action_id": "<action_id>"}` *(creates a backup in `~/.mcp-auditor/backups/` first)*
+5. **Verify**: `verify_fix` with `{"action_id": "<action_id>"}` *(re-scans to confirm resolution)*
+6. **Rollback (if needed)**: `rollback_fix` with `{"action_id": "<action_id>"}`

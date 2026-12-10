@@ -1,0 +1,20 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  test-and-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
+      - uses: astral-sh/setup-uv@5a324e0b1b6d38b15f7c261420f8b67b1d47e95a # v3
+      - name: Install dependencies
+        run: uv sync
+      - name: Run ruff
+        run: uv run ruff check src tests
+      - name: Run pytest
+        run: uv run pytest -v
