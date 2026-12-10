@@ -148,3 +148,17 @@ async def test_partial_scan_populates_engine_confidence_and_report_banner(tmp_pa
         )["content"]
         assert "PARTIAL SCAN" in md
         assert "PARTIAL SCAN" in html_rep
+
+
+def test_sqlite_enables_wal_busy_timeout_and_foreign_keys(tmp_path: Path) -> None:
+    from mcp_auditor.database.base import DatabaseManager
+
+    db = DatabaseManager(f"sqlite:///{tmp_path / 'wal.db'}")
+    db.init_db()
+    with db.engine.connect() as conn:
+        fk = conn.exec_driver_sql("PRAGMA foreign_keys").scalar()
+        jm = conn.exec_driver_sql("PRAGMA journal_mode").scalar()
+        bt = conn.exec_driver_sql("PRAGMA busy_timeout").scalar()
+    assert fk == 1
+    assert str(jm).lower() == "wal"
+    assert bt == 5000
