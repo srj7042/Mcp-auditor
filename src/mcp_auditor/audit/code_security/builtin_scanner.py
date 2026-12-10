@@ -37,6 +37,9 @@ SECRET_RULES: list[tuple[str, str, re.Pattern[str], Severity]] = [
     ("SEC-005", "Hardcoded secret or password assignment", re.compile(
         r"(?i)\b(secret_key|jwt_secret|api_key|password|db_password)\s*=\s*['\"](?!\s*['\"])([^'\"]{8,})['\"]"
     ), Severity.HIGH),
+    ("SEC-006", "Hardcoded JWT token exposed", re.compile(
+        r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"
+    ), Severity.HIGH),
 ]
 
 CODE_PATTERN_RULES: list[tuple[str, str, re.Pattern[str], Severity, Confidence, str, str]] = [

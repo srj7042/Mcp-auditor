@@ -1,6 +1,10 @@
 """Hardening tests for P2: fingerprints, redaction coverage, discovery walk, subprocess, partial scans, SQLite, MCP hygiene."""
 
 
+from pathlib import Path
+
+import pytest
+
 from mcp_auditor.core.enums import AuditCategory, Confidence, Severity
 from mcp_auditor.core.models import EvidenceItem, FindingCreate
 from mcp_auditor.database.repository import compute_fingerprint
@@ -30,3 +34,46 @@ def test_fingerprint_uses_normalized_path_and_redacted_snippet() -> None:
         evidence=[EvidenceItem(evidence_type="code", content_redacted="KEY=AKIAZZZZZZZZZZZZZZZZ")],
     )
     assert compute_fingerprint(f1) == compute_fingerprint(f2)
+
+
+@pytest.mark.asyncio
+async def test_redaction_covers_db_all_reports_and_tool_responses(tmp_path: Path) -> None:
+    import json
+
+    from mcp_auditor.core.config import AuditorConfig
+    from mcp_auditor.server.app import create_server
+
+    aws = "AKIAIOSFODNN7EXAMPLE"
+    gh = "ghp_abcdefghijklmnopqrstuvwxyz123456"
+    jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"
+
+    proj = tmp_path / "leaky_proj"
+    proj.mkdir()
+    (proj / "secrets.py").write_text(
+        f'A = "{aws}"\nG = "{gh}"\nJ = "{jwt}"\n',
+        encoding="utf-8",
+    )
+
+    cfg = AuditorConfig(data_dir=tmp_path / "db")
+    srv = create_server(cfg)
+
+    scan_raw = (await srv.call_tool("audit_project", {"project_path": str(proj), "include_external": False})).content[0].text
+    scan_data = json.loads(scan_raw)
+    assert scan_data["findings_count"] >= 3
+
+    for secret in (aws, gh, jwt):
+        assert secret not in scan_raw
+
+    for fmt in ("json", "markdown", "html", "sarif"):
+        rep_raw = (
+            await srv.call_tool(
+                "generate_audit_report",
+                {"scan_run_id": scan_data["scan_run_id"], "report_format": fmt},
+            )
+        ).content[0].text
+        for secret in (aws, gh, jwt):
+            assert secret not in rep_raw
+
+    db_bytes = (cfg.data_dir / "mcp_auditor.db").read_bytes()
+    for secret in (aws, gh, jwt):
+        assert secret.encode("utf-8") not in db_bytes
