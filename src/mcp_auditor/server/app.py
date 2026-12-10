@@ -1,6 +1,7 @@
 """MCP Auditor server entrypoint and tool definitions (official Python MCP SDK 2.x)."""
 
 import argparse
+import logging
 import secrets
 import sys
 from datetime import UTC, datetime, timedelta
@@ -10,6 +11,7 @@ from urllib.parse import urlparse
 
 from mcp.server.elicitation import AcceptedElicitation
 from mcp.server.mcpserver import Context, MCPServer
+from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
 from mcp_auditor.audit.accessibility.auditor import run_accessibility_audit
@@ -55,6 +57,12 @@ from mcp_auditor.scanners.zap_adapter import OwaspZapAdapter
 from mcp_auditor.security.path_guard import validate_safe_path
 from mcp_auditor.security.redaction import redact_text, sanitize_untrusted_text
 from mcp_auditor.security.url_guard import validate_target_url
+
+logging.basicConfig(stream=sys.stderr, level=logging.WARNING)
+
+_READONLY_ANN = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True)
+_STATEFUL_ANN = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False)
+_DESTRUCTIVE_ANN = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False)
 
 
 class _FixApprovalElicitation(BaseModel):
@@ -139,6 +147,7 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
 
     @mcp.tool(
         name="discover_project_targets",
+        annotations=_READONLY_ANN,
         description=(
             "Discover languages, dependency manifests, MCP configuration files, "
             "infrastructure files, and available external scanners for a local project path."
@@ -172,6 +181,7 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
 
     @mcp.tool(
         name="audit_mcp_config",
+        annotations=_READONLY_ANN,
         description=(
             "Audit an MCP client/server configuration JSON file (e.g. .mcp.json, "
             ".cursor/mcp.json, claude_desktop_config.json) for shell execution, unpinned "
@@ -211,6 +221,7 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
 
     @mcp.tool(
         name="audit_mcp_tools",
+        annotations=_READONLY_ANN,
         description=(
             "Audit a list of MCP tool definitions (name, description, inputSchema) for "
             "prompt injection, tool poisoning indicators, and high-privilege capabilities."
@@ -247,6 +258,7 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
 
     @mcp.tool(
         name="audit_project",
+        annotations=_READONLY_ANN,
         description=(
             "Run a comprehensive local project audit covering MCP configurations, source "
             "code security, hardcoded secrets, dependency manifests, and infrastructure files. "
@@ -254,7 +266,16 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
             "when installed and reports unavailable scanners honestly."
         ),
     )
-    def audit_project(project_path: str, include_external: bool = True) -> dict[str, Any]:
+    async def audit_project(
+        project_path: str,
+        include_external: bool = True,
+        ctx: Context[Any, Any] | None = None,
+    ) -> dict[str, Any]:
+        if ctx is not None:
+            try:
+                await ctx.report_progress(0, 4, "Discovering project targets")
+            except Exception:  # noqa: S110
+                pass
         root = validate_safe_path(project_path)
         if not root.is_dir():
             raise ValueError(f"Project path '{root}' is not a directory.")
@@ -417,6 +438,7 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
 
     @mcp.tool(
         name="audit_code_security",
+        annotations=_READONLY_ANN,
         description="Audit source code for vulnerabilities using built-in AST/pattern rules and optional Semgrep.",
     )
     def audit_code_security(project_path: str, include_semgrep: bool = True) -> dict[str, Any]:
@@ -430,6 +452,7 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
 
     @mcp.tool(
         name="audit_dependencies",
+        annotations=_READONLY_ANN,
         description="Audit dependency manifests and lockfiles for supply-chain risks and CVEs (built-in + optional Trivy).",
     )
     def audit_dependencies(project_path: str, include_trivy: bool = True) -> dict[str, Any]:
@@ -443,6 +466,7 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
 
     @mcp.tool(
         name="audit_secrets",
+        annotations=_READONLY_ANN,
         description="Scan working tree and Git commit history for exposed secrets (built-in + optional Gitleaks).",
     )
     def audit_secrets(
@@ -462,6 +486,7 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
 
     @mcp.tool(
         name="audit_infrastructure",
+        annotations=_READONLY_ANN,
         description="Audit Dockerfiles, Compose files, GitHub Actions workflows, and Terraform configs (built-in + optional Trivy).",
     )
     def audit_infrastructure(project_path: str, include_trivy: bool = True) -> dict[str, Any]:
@@ -475,6 +500,7 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
 
     @mcp.tool(
         name="audit_website_headers",
+        annotations=_READONLY_ANN,
         description=(
             "Run passive HTTP security header, cookie, and CORS checks on an authorized URL. "
             "Requires human authorization via allowlist or MCP elicitation; localhost requires allow_local=True."
@@ -497,6 +523,7 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
 
     @mcp.tool(
         name="audit_website",
+        annotations=_READONLY_ANN,
         description=(
             "Run authorized passive website security audit (security headers, cookies, CORS, "
             "exposed .env/.git, mixed content, and optional OWASP ZAP). Blocks unauthorized or SSRF targets."
@@ -566,6 +593,7 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
 
     @mcp.tool(
         name="audit_website_privacy",
+        annotations=_READONLY_ANN,
         description=(
             "Audit an authorized website for Privacy Policy links, pre-selected consent boxes, "
             "un-gated third-party trackers, and form data-use notices."
@@ -613,6 +641,7 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
 
     @mcp.tool(
         name="audit_website_compliance",
+        annotations=_READONLY_ANN,
         description=(
             "Run preliminary Indian legal & business website checks (DPDP Act 2023, IT Act 2000, "
             "E-Commerce Rules 2020, and optional Razorpay readiness checklist) on an authorized URL. "
@@ -664,6 +693,7 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
 
     @mcp.tool(
         name="audit_dark_patterns",
+        annotations=_READONLY_ANN,
         description=(
             "Inspect an authorized website for potential deceptive interface patterns "
             "(confirm shaming, false urgency, drip pricing, preselected add-ons)."
@@ -708,6 +738,7 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
 
     @mcp.tool(
         name="audit_accessibility",
+        annotations=_READONLY_ANN,
         description=(
             "Run WCAG 2.2 AA baseline accessibility checks on an authorized URL. "
             "Lists issues requiring manual assistive-technology testing."
@@ -754,6 +785,7 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
 
     @mcp.tool(
         name="audit_performance_seo",
+        annotations=_READONLY_ANN,
         description=(
             "Audit an authorized URL for SEO metadata, robots.txt, sitemap.xml, "
             "render-blocking scripts, and optional Lighthouse CLI."
@@ -805,6 +837,7 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
 
     @mcp.tool(
         name="audit_production_readiness",
+        annotations=_READONLY_ANN,
         description="Inspect a local project for production-readiness indicators and generate a release checklist.",
     )
     def audit_production_readiness(project_path: str) -> dict[str, Any]:
@@ -838,6 +871,7 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
 
     @mcp.tool(
         name="get_audit_status",
+        annotations=_READONLY_ANN,
         description="Get status, scores, and engine execution summary for a scan run.",
     )
     def get_audit_status(scan_run_id: str) -> dict[str, Any]:
@@ -868,6 +902,7 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
 
     @mcp.tool(
         name="compare_audit_runs",
+        annotations=_READONLY_ANN,
         description="Compare two scan runs to show resolved findings, new findings, and remaining findings.",
     )
     def compare_audit_runs(baseline_run_id: str, current_run_id: str) -> dict[str, Any]:
@@ -906,6 +941,7 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
 
     @mcp.tool(
         name="preview_fix",
+        annotations=_READONLY_ANN,
         description="Preview the exact unified diff patch, safety level, and side effects for a remediation action.",
     )
     def preview_fix(action_id: str) -> dict[str, Any]:
@@ -928,6 +964,7 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
 
     @mcp.tool(
         name="get_audit_findings",
+        annotations=_READONLY_ANN,
         description="Retrieve persisted audit findings filtered by scan_run_id, severity, or category.",
     )
     def get_audit_findings(
@@ -949,6 +986,7 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
 
     @mcp.tool(
         name="generate_audit_report",
+        annotations=_READONLY_ANN,
         description="Generate an evidence-backed audit report in json, markdown, html, or sarif format.",
     )
     def generate_audit_report(
@@ -980,6 +1018,7 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
 
     @mcp.tool(
         name="generate_fix_plan",
+        annotations=_READONLY_ANN,
         description=(
             "Generate a remediation plan for a scan run with safety levels, root causes, "
             "and exact unified diff patch previews where supported. Never modifies files."
@@ -1035,6 +1074,7 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
 
     @mcp.tool(
         name="approve_fix",
+        annotations=_STATEFUL_ANN,
         description=(
             "Request out-of-band human approval for a remediation action via MCP elicitation, "
             "or create a pending approval requiring terminal confirmation (`mcp-auditor approve`)."
@@ -1147,6 +1187,7 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
 
     @mcp.tool(
         name="apply_approved_fix",
+        annotations=_DESTRUCTIVE_ANN,
         description=(
             "Apply a remediation action ONLY if it has an explicit 'approved' record. "
             "Automatically creates a backup before modifying the target file."
@@ -1169,6 +1210,7 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
 
     @mcp.tool(
         name="verify_fix",
+        annotations=_READONLY_ANN,
         description="Re-scan the project to verify whether an applied remediation resolved the finding.",
     )
     def verify_fix(action_id: str) -> dict[str, Any]:
@@ -1212,6 +1254,7 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
 
     @mcp.tool(
         name="rollback_fix",
+        annotations=_DESTRUCTIVE_ANN,
         description="Rollback an applied remediation action using its pre-edit backup.",
     )
     def rollback_fix(action_id: str) -> dict[str, Any]:

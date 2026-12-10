@@ -2,6 +2,7 @@
 
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -162,3 +163,29 @@ def test_sqlite_enables_wal_busy_timeout_and_foreign_keys(tmp_path: Path) -> Non
     assert fk == 1
     assert str(jm).lower() == "wal"
     assert bt == 5000
+
+
+@pytest.mark.asyncio
+async def test_mcp_hygiene_tool_annotations_and_no_stdout(tmp_path: Path, capsys: Any) -> None:
+    from mcp_auditor.core.config import AuditorConfig
+    from mcp_auditor.server.app import create_server
+
+    proj = tmp_path / "hygiene"
+    proj.mkdir()
+    (proj / "a.py").write_text("x = 1\n", encoding="utf-8")
+
+    srv = create_server(AuditorConfig(data_dir=tmp_path / "db"))
+    tools = await srv.list_tools()
+    assert len(tools) == 26
+    by_name = {t.name: t for t in tools}
+
+    for name, tool in by_name.items():
+        assert tool.annotations is not None, f"Missing annotations on {name}"
+
+    assert by_name["apply_approved_fix"].annotations.destructive_hint is True
+    assert by_name["rollback_fix"].annotations.destructive_hint is True
+    assert by_name["audit_project"].annotations.read_only_hint is True
+
+    await srv.call_tool("audit_project", {"project_path": str(proj), "include_external": False})
+    captured = capsys.readouterr()
+    assert captured.out == ""
