@@ -24,17 +24,6 @@ AI-Powered MCP Security, Application Auditing, Website Compliance & Automated Re
 
 ## Quick Start & Installation
 
-```bash
-# 1. Install dependencies locally
-uv sync
-
-# 2. (Optional) Install the `mcp-auditor` CLI globally
-uv tool install --editable .
-
-# 3. Verify tests
-.venv/bin/pytest -v
-```
-
 ### Connect to Your MCP Client
 
 Add this to your MCP client config (Antigravity `~/.gemini/antigravity/mcp_config.json`, Claude Code `~/.claude.json`, Cursor `.cursor/mcp.json`, or VS Code):
@@ -45,11 +34,12 @@ Add this to your MCP client config (Antigravity `~/.gemini/antigravity/mcp_confi
   "mcpServers": {
     "mcp-auditor": {
       "command": "uvx",
-      "args": ["--from", "git+https://github.com/srj7042/Mcp-auditor.git", "mcp-auditor"]
+      "args": ["--from", "git+https://github.com/srj7042/Mcp-auditor.git@v0.1.0", "mcp-auditor"]
     }
   }
 }
 ```
+*(Replace `@v0.1.0` with the latest release tag.)*
 
 **Option B — From a local clone or `uv tool install`:**
 ```json
@@ -64,6 +54,19 @@ Add this to your MCP client config (Antigravity `~/.gemini/antigravity/mcp_confi
 ```
 
 *(If you ran `uv tool install --editable .` and `~/.local/bin` is in your `PATH`, you can simply set `"command": "mcp-auditor"` with `"args": []`.)*
+
+### Local Development Setup
+
+```bash
+# 1. Install dependencies locally
+uv sync
+
+# 2. (Optional) Install the `mcp-auditor` CLI globally
+uv tool install --editable .
+
+# 3. Verify tests
+.venv/bin/pytest -v
+```
 
 ---
 
@@ -123,7 +126,7 @@ Deterministic auto-patches are supported for `PY-DESER-002` (`yaml.safe_load`), 
 2. **Preview**: `preview_fix` with `{"action_id": "<action_id>"}`
 3. **Approve**: `approve_fix` with `{"action_id": "<action_id>", "decision": "approved"}` *(uses MCP elicitation, or creates a `pending` row requiring `mcp-auditor approve <action_id>` in your terminal)*
 4. **Apply**: `apply_approved_fix` with `{"action_id": "<action_id>"}` *(creates a `0600` backup in `~/.mcp-auditor/backups/` and writes atomically)*
-5. **Verify**: `verify_fix` with `{"action_id": "<action_id>", "run_tests": true, "approve_test_execution": true}` *(validates syntax, re-scans, and optionally runs project tests)*
+5. **Verify**: `verify_fix` with `{"action_id": "<action_id>"}` validates syntax and re-scans. Passing `{"action_id": "<action_id>", "run_tests": true}` also runs the detected project test suite, which requires human approval via MCP elicitation or in your terminal with `mcp-auditor approve-tests <action_id>`.
 6. **Rollback (if needed)**: `rollback_fix` with `{"action_id": "<action_id>"}`
 
 ### Docker (Isolated Execution)
@@ -131,6 +134,8 @@ Deterministic auto-patches are supported for `PY-DESER-002` (`yaml.safe_load`), 
 docker build -f docker/Dockerfile -t mcp-auditor .
 docker run -i --rm -v /path/to/target:/workspace:ro mcp-auditor
 ```
+- Mount `:ro` for **audits only**. To apply fixes, mount read-write (without `:ro`).
+- For terminal approval commands inside a running container, execute: `docker exec -it <container> mcp-auditor approve <action_id>` (or `approve-tests <action_id>` / `allow-url <origin>`).
 
 ---
 
@@ -139,4 +144,6 @@ docker run -i --rm -v /path/to/target:/workspace:ro mcp-auditor
 - **The AI agent is untrusted**: Scanned repositories, web pages, and MCP tool descriptions can contain prompt injections attempting to trick the agent into approving fixes or scanning internal URLs.
 - **The human terminal is the trust boundary**: When an MCP client does not support interactive elicitation, `approve_fix` only creates a `pending` record and `audit_website*` refuses un-allowlisted origins. The human must explicitly run `mcp-auditor approve <action_id>` or `mcp-auditor allow-url <origin>` in a real interactive TTY (`/dev/tty`) and complete the one-time random terminal challenge or origin-echo check.
 - **Shell-access caveat**: The TTY check blocks piped input (`yes |`) and non-TTY scripts, **not** a determined agent with shell access that spawns a PTY (`script`/`pty`) or directly edits `~/.mcp-auditor/` files under the same OS user. For high-risk environments, run `mcp-auditor` under a separate OS user or an isolated container/sandbox.
+- **Test execution runs with your OS permissions**: Approved test runs in `verify_fix(run_tests=True)` execute the repository's test suite as the server's OS user; only approve test execution on code you trust.
+- **Scope & review caveat**: Automated findings are not exhaustive and do not constitute legal or security certification; every proposed or applied fix must be reviewed by a human before merging.
 - **Fingerprints**: Finding fingerprints are computed from `rule_id | normalized_relative_path | redacted_snippet` (never raw secrets). Fingerprints from pre-hardening builds (which used `line_start + title`) will differ when comparing against older scan runs.
