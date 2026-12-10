@@ -77,3 +77,22 @@ async def test_redaction_covers_db_all_reports_and_tool_responses(tmp_path: Path
     db_bytes = (cfg.data_dir / "mcp_auditor.db").read_bytes()
     for secret in (aws, gh, jwt):
         assert secret.encode("utf-8") not in db_bytes
+
+
+def test_discovery_walk_skips_symlinks_and_outside_targets(tmp_path: Path) -> None:
+    from mcp_auditor.core.discovery import iter_project_files
+
+    outside_dir = tmp_path / "outside"
+    outside_dir.mkdir()
+    outside_file = outside_dir / "secret.py"
+    outside_file.write_text("SECRET = 'leak'\n", encoding="utf-8")
+
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    safe_file = proj / "main.py"
+    safe_file.write_text("print('ok')\n", encoding="utf-8")
+    (proj / "link_file.py").symlink_to(outside_file)
+    (proj / "link_dir").symlink_to(outside_dir)
+
+    found = iter_project_files(proj)
+    assert [f.name for f in found] == ["main.py"]

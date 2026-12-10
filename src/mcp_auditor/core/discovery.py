@@ -1,5 +1,6 @@
 """Local project and MCP configuration discovery."""
 
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -79,13 +80,27 @@ class ProjectDiscovery:
 
 
 def iter_project_files(root: Path) -> list[Path]:
-    """Walk project directory while skipping ignored build/vendor/git directories."""
+    """Walk project directory safely with followlinks=False, skipping symlinks and escapes."""
+    root_resolved = root.resolve()
     files: list[Path] = []
-    for item in root.rglob("*"):
-        if any(part in IGNORED_DIRS for part in item.parts):
-            continue
-        if item.is_file() and not item.is_symlink():
-            files.append(item)
+    for dirpath, dirnames, filenames in os.walk(root_resolved, followlinks=False):
+        dir_path = Path(dirpath)
+        dirnames[:] = [
+            d for d in dirnames
+            if d not in IGNORED_DIRS and not (dir_path / d).is_symlink()
+        ]
+        for fname in filenames:
+            candidate = dir_path / fname
+            if candidate.is_symlink():
+                continue
+            try:
+                resolved = candidate.resolve()
+            except OSError:
+                continue
+            if not resolved.is_relative_to(root_resolved):
+                continue
+            if resolved.is_file():
+                files.append(candidate)
     return files
 
 
