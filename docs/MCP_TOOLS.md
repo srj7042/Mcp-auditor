@@ -6,11 +6,13 @@
 - `audit_mcp_tools(tools, project_name)`
 
 ## Project & Code Security
+- `discover_project_targets(project_path, exclude_patterns=None)`
 - `audit_project(project_path, include_external=True)`
 - `audit_code_security(project_path, include_semgrep=True)`
-- `audit_dependencies(project_path, include_trivy=True)`
+- `audit_dependencies(project_path, include_trivy=True, include_sbom=False)`
 - `audit_secrets(project_path, scan_git_history=True, include_gitleaks=True)`
 - `audit_infrastructure(project_path, include_trivy=True)`
+- `audit_api_specs(project_path)`
 - `audit_production_readiness(project_path)`
 
 ## Website, Privacy, Legal & Quality

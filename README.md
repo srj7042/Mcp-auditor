@@ -2,14 +2,15 @@
 
 AI-Powered MCP Security, Application Auditing, Website Compliance & Automated Remediation Platform (Apache-2.0).
 
-## Implemented Capabilities (26 MCP Tools)
+## Implemented Capabilities (27 MCP Tools)
 
 - **MCP Infrastructure Auditing**:
   - `audit_mcp_config`: Parses `.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`, `claude_desktop_config.json`, etc., flagging shell execution (`bash`/`sh`), unpinned `npx -y`/`uvx` packages, hardcoded secrets in `env`, and unencrypted remote `http://` transports.
   - `audit_mcp_tools`: Inspects tool definitions/descriptions for prompt injection, tool poisoning indicators, and high-privilege capabilities (`SUSPECTED` + `manual_review_required`).
-- **Application, Code, Secrets, Dependencies & Infra**:
-  - `discover_project_targets`, `audit_project`, `audit_code_security`, `audit_dependencies`, `audit_secrets` (working tree + Git commit history), `audit_infrastructure` (Dockerfile, Compose, GitHub Actions, Terraform), and `audit_production_readiness`.
-  - Modular external scanner adapters (`Semgrep`, `Gitleaks`, `Trivy`, `Cisco MCP Scanner`, `Snyk Agent Scan`, `OWASP ZAP`, `Lighthouse`) that run when installed and report `unavailable` honestly when absent.
+- **Repository Intelligence, Code, Secrets, Supply-Chain, IaC & API/DB**:
+  - `discover_project_targets`: Multi-language, monorepo, framework, database, API spec, K8s/Helm/Nginx/Terraform, and Git revision discovery with `.mcp-auditor-ignore` / `exclude_patterns`.
+  - `audit_project`, `audit_code_security` (AST SQLi, cmd, deser, weak crypto, `tempfile.mktemp`), `audit_dependencies` (lockfiles, npm lifecycle scripts, optional CycloneDX SBOM), `audit_secrets` (working tree + Git history), `audit_infrastructure` (Dockerfile, Compose, Kubernetes, Helm, Nginx, GitHub Actions, Terraform IAM/S3), `audit_api_specs` (OpenAPI, GraphQL, DB connection strings/TLS), static AST performance risks (`PERF-STATIC-*`), and `audit_production_readiness`.
+  - Modular external scanner adapters (`Semgrep`, `Bandit`, `Gitleaks`, `Trivy`, `OSV-Scanner`, `Checkov`, `Cisco MCP Scanner`, `Snyk Agent Scan`, `OWASP ZAP`, `Lighthouse`) that run when installed and report `unavailable` honestly when absent.
 - **Website Security, Privacy, Legal Compliance & Quality**:
   - `audit_website` & `audit_website_headers` (HTTPS/HSTS, CSP, cookies, CORS, exposed `.env`/`.git`, mixed content).
   - `audit_website_privacy` (Privacy Policy links, pre-selected consent boxes, un-gated trackers, form data-use notices).
