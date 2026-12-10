@@ -66,12 +66,27 @@ class GitHistorySecretScanner(ScannerAdapter):
         timeout_seconds: int,
         max_commits: int,
         start: float,
+        max_output_bytes: int = 5 * 1024 * 1024,
     ) -> ScannerOutput:
+        import os
         import subprocess
 
         git_bin = find_binary("git")
         if not git_bin:
             return self.unavailable_output("git binary not found in PATH.")
+
+        safe_env = {
+            k: os.environ[k]
+            for k in ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR")
+            if k in os.environ
+        }
+        safe_env.update(
+            {
+                "GIT_CONFIG_GLOBAL": "/dev/null",
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_TERMINAL_PROMPT": "0",
+            }
+        )
 
         try:
             proc = subprocess.run(  # noqa: S603
@@ -79,13 +94,18 @@ class GitHistorySecretScanner(ScannerAdapter):
                     git_bin,
                     "-c",
                     "core.hooksPath=/dev/null",
+                    "-c",
+                    "core.fsmonitor=false",
                     "log",
                     f"-n{max_commits}",
                     "-p",
                     "--no-color",
+                    "--no-ext-diff",
+                    "--no-textconv",
                     "--unified=0",
                 ],
                 cwd=str(target),
+                env=safe_env,
                 shell=False,
                 capture_output=True,
                 text=True,
@@ -109,7 +129,7 @@ class GitHistorySecretScanner(ScannerAdapter):
         current_file = "unknown"
         seen_keys: set[tuple[str, str, str]] = set()
 
-        for line in proc.stdout.splitlines():
+        for line in proc.stdout[:max_output_bytes].splitlines():
             if line.startswith("commit "):
                 current_commit = line.split()[1][:12]
             elif line.startswith("+++ b/"):

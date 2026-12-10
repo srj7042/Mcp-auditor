@@ -83,7 +83,17 @@ class SemgrepAdapter(ScannerAdapter):
         if not self.is_available():
             return self.unavailable_output()
         res = run_safe_subprocess(
-            ["semgrep", "scan", "--json", "--quiet", "--config", "auto", str(target)],
+            [
+                "semgrep",
+                "scan",
+                "--json",
+                "--quiet",
+                "--disable-version-check",
+                "--no-git-ignore",
+                "--config",
+                "p/default",
+                str(target),
+            ],
             cwd=target,
             timeout_seconds=timeout_seconds,
         )
@@ -169,7 +179,20 @@ class GitleaksAdapter(ScannerAdapter):
     def scan(self, target: Path, timeout_seconds: int = 120) -> ScannerOutput:
         if not self.is_available():
             return self.unavailable_output()
-        args = ["gitleaks", "detect", "--source", str(target), "--report-format", "json", "--report-path", "-", "--exit-code", "0"]
+        args = [
+            "gitleaks",
+            "detect",
+            "--source",
+            str(target),
+            "--redact",
+            "--no-banner",
+            "--report-format",
+            "json",
+            "--report-path",
+            "-",
+            "--exit-code",
+            "0",
+        ]
         if not (target / ".git").exists():
             args.append("--no-git")
         res = run_safe_subprocess(args, cwd=target, timeout_seconds=timeout_seconds)
@@ -271,7 +294,19 @@ class TrivyAdapter(ScannerAdapter):
         if not self.is_available():
             return self.unavailable_output()
         res = run_safe_subprocess(
-            ["trivy", "fs", "--scanners", "vuln,misconfig", "--format", "json", "--quiet", str(target)],
+            [
+                "trivy",
+                "fs",
+                "--scanners",
+                "vuln,misconfig",
+                "--ignorefile",
+                "/dev/null",
+                "--no-progress",
+                "--format",
+                "json",
+                "--quiet",
+                str(target),
+            ],
             cwd=target,
             timeout_seconds=timeout_seconds,
         )
