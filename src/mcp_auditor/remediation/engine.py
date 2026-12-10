@@ -1,8 +1,11 @@
 """Controlled remediation engine with patch preview, approval gate, backup, and rollback."""
 
+import ast
 import difflib
 import hashlib
+import json
 import os
+import re
 import shutil
 import tempfile
 from datetime import UTC, datetime
@@ -52,6 +55,44 @@ def classify_safety(finding: Finding) -> SafetyLevel:
     return SafetyLevel.REVIEW_REQUIRED
 
 
+def _compute_patched_content(rule_id: str, original: str) -> str | None:
+    """Apply deterministic, narrowly scoped patch logic for supported rules."""
+    if rule_id == "PY-DESER-002":
+        updated = original.replace("yaml.load(", "yaml.safe_load(")
+    elif rule_id == "CODE-DBG-001":
+        updated = original.replace("DEBUG = True", "DEBUG = False").replace("debug=True", "debug=False")
+    elif rule_id == "INFRA-DOCKER-002" and "USER " not in original:
+        updated = original.rstrip() + "\nUSER nobody\n"
+    elif rule_id == "NGINX-AUTOINDEX-001":
+        updated = re.sub(r"(?i)\bautoindex\s+on\s*;", "autoindex off;", original)
+    elif rule_id == "K8S-PRIV-001":
+        updated = re.sub(r"(?i)(privileged:\s*)true\b", r"\1false", original)
+    else:
+        return None
+    return updated if updated != original else None
+
+
+def validate_file_syntax(target: Path) -> tuple[bool, str]:
+    """Validate syntax of modified Python or JSON files after patching."""
+    suffix = target.suffix.lower()
+    if not target.is_file():
+        return False, f"File '{target}' does not exist."
+    text = target.read_text(encoding="utf-8", errors="replace")
+    if suffix == ".py":
+        try:
+            ast.parse(text)
+            return True, "Python AST syntax valid."
+        except SyntaxError as exc:
+            return False, f"Python syntax error: {exc}"
+    if suffix == ".json":
+        try:
+            json.loads(text)
+            return True, "JSON syntax valid."
+        except json.JSONDecodeError as exc:
+            return False, f"JSON syntax error: {exc}"
+    return True, f"No syntax parser for '{suffix}'; skipped."
+
+
 def generate_patch_for_finding(finding: Finding, project_root: Path) -> tuple[str | None, str]:
     """Generate a unified diff preview for supported deterministic fixes."""
     if not finding.file_path:
@@ -66,19 +107,9 @@ def generate_patch_for_finding(finding: Finding, project_root: Path) -> tuple[st
         return None, f"Target file '{finding.file_path}' not found."
 
     original = target.read_text(encoding="utf-8", errors="replace")
-    updated = original
-
-    if finding.rule_id == "PY-DESER-002":
-        updated = original.replace("yaml.load(", "yaml.safe_load(")
-    elif finding.rule_id == "CODE-DBG-001":
-        updated = original.replace("DEBUG = True", "DEBUG = False").replace("debug=True", "debug=False")
-    elif finding.rule_id == "INFRA-DOCKER-002" and "USER " not in original:
-        updated = original.rstrip() + "\nUSER nobody\n"
-    else:
-        return None, "Automatic patch generation not supported for this rule; manual remediation required."
-
-    if updated == original:
-        return None, "Pattern not matched verbatim for safe automatic patching."
+    updated = _compute_patched_content(finding.rule_id, original)
+    if updated is None:
+        return None, "Automatic patch generation not supported or pattern not matched verbatim."
 
     diff = "".join(
         difflib.unified_diff(
@@ -162,18 +193,9 @@ def apply_approved_action(
         raise ValueError(f"Associated finding '{action.finding_id}' not found.")
 
     original = target.read_text(encoding="utf-8", errors="replace")
-    updated = original
-    if finding.rule_id == "PY-DESER-002":
-        updated = original.replace("yaml.load(", "yaml.safe_load(")
-    elif finding.rule_id == "CODE-DBG-001":
-        updated = original.replace("DEBUG = True", "DEBUG = False").replace("debug=True", "debug=False")
-    elif finding.rule_id == "INFRA-DOCKER-002" and "USER " not in original:
-        updated = original.rstrip() + "\nUSER nobody\n"
-    else:
-        raise ValueError("Automatic apply is only supported for deterministic patchable rules.")
-
-    if updated == original:
-        raise ValueError("Target file content no longer matches expected pattern; aborting apply.")
+    updated = _compute_patched_content(finding.rule_id, original)
+    if updated is None:
+        raise ValueError("Target file content does not match deterministic patchable rule; aborting apply.")
 
     orig_mode = target.stat().st_mode & 0o777
     _atomic_write_bytes(target, updated.encode("utf-8"), orig_mode)

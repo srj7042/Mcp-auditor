@@ -46,6 +46,7 @@ from mcp_auditor.remediation.engine import (
     rollback_action,
     sha256_file,
     sha256_text,
+    validate_file_syntax,
 )
 from mcp_auditor.reporting.generator import render_report
 from mcp_auditor.scanners.external import (
@@ -1271,9 +1272,21 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
     @mcp.tool(
         name="verify_fix",
         annotations=_READONLY_ANN,
-        description="Re-scan the project to verify whether an applied remediation resolved the finding.",
+        description=(
+            "Verify an applied remediation by validating syntax, re-scanning for the finding, "
+            "and optionally running the detected project test suite (requires approve_test_execution=True)."
+        ),
     )
-    def verify_fix(action_id: str) -> dict[str, Any]:
+    def verify_fix(
+        action_id: str,
+        run_tests: bool = False,
+        approve_test_execution: bool = False,
+    ) -> dict[str, Any]:
+        if run_tests and not approve_test_execution:
+            raise PermissionError(
+                "Running repository test scripts requires explicit approve_test_execution=True."
+            )
+
         with db.session() as sess:
             repo = AuditorRepository(sess)
             action = repo.get_remediation_action(action_id)
@@ -1287,29 +1300,62 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
                 raise ValueError("Project root_path not found.")
 
             root = validate_safe_path(scan_run.project.root_path)
+            syntax_ok = True
+            syntax_msg = "No target file."
+            if action.target_file:
+                target_path = validate_safe_path(root / action.target_file, allowed_root=root)
+                syntax_ok, syntax_msg = validate_file_syntax(target_path)
+
             rescan_findings = (
                 BuiltinCodeScanner().scan(root, timeout_seconds=cfg.subprocess_timeout_seconds).findings
                 + BuiltinInfrastructureScanner().scan(root, timeout_seconds=cfg.subprocess_timeout_seconds).findings
+                + BuiltinApiAndDbScanner().scan(root, timeout_seconds=cfg.subprocess_timeout_seconds).findings
+                + BuiltinStaticPerformanceScanner().scan(root, timeout_seconds=cfg.subprocess_timeout_seconds).findings
             )
             still_present = any(
                 nf.rule_id == finding.rule_id and nf.file_path == finding.file_path
                 for nf in rescan_findings
             )
-            status = "failed" if still_present else "verified"
-            if not still_present:
+
+            tests_passed = True
+            tests_output = f"Syntax: {syntax_msg}; finding_still_present={still_present}"
+            if run_tests and syntax_ok:
+                from mcp_auditor.security.subprocess_runner import find_binary, run_safe_subprocess
+
+                info = discover_project(root)
+                cmd: list[str] | None = None
+                if "python" in info.languages and find_binary("pytest"):
+                    cmd = ["pytest", "-q"]
+                elif "go" in info.languages and find_binary("go"):
+                    cmd = ["go", "test", "./..."]
+                elif "rust" in info.languages and find_binary("cargo"):
+                    cmd = ["cargo", "test"]
+                if cmd:
+                    t_res = run_safe_subprocess(cmd, cwd=root, timeout_seconds=60)
+                    tests_passed = t_res.returncode == 0 and not t_res.timed_out
+                    tests_output += f"; test_cmd={' '.join(cmd)} rc={t_res.returncode}"
+                else:
+                    tests_output += "; no supported test runner found"
+
+            all_ok = syntax_ok and (not still_present) and tests_passed
+            status = "verified" if all_ok else "failed"
+            if all_ok:
                 finding.status = "resolved"
                 action.status = "verified"
 
             ver = repo.record_verification(
                 action_id,
                 status=status,
-                tests_output=f"Rescan completed: finding_still_present={still_present}",
+                tests_output=tests_output,
             )
             return {
                 "verification_id": ver.id,
                 "action_id": action_id,
                 "status": status,
                 "finding_resolved": not still_present,
+                "syntax_valid": syntax_ok,
+                "tests_passed": tests_passed,
+                "details": tests_output,
             }
 
     @mcp.tool(
