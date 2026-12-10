@@ -52,6 +52,17 @@ def redact_text(text: str) -> str:
     return result
 
 
+def sanitize_untrusted_text(text: str, max_len: int = 300) -> str:
+    """Redact secrets, strip control characters, and truncate untrusted target text."""
+    if not text:
+        return text
+    redacted = redact_text(text)
+    cleaned = "".join(ch if (ch == " " or (ord(ch) >= 32 and ord(ch) != 127)) else " " for ch in redacted)
+    if len(cleaned) > max_len:
+        return cleaned[: max_len - 3] + "..."
+    return cleaned
+
+
 def mask_value(value: str, visible_prefix: int = 4) -> str:
     """Mask a specific secret value, keeping at most a short prefix."""
     if not value:
