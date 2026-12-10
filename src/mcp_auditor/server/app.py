@@ -27,6 +27,7 @@ from mcp_auditor.audit.mcp_security.auditor import (
     run_mcp_config_audit,
 )
 from mcp_auditor.audit.performance.auditor import run_performance_seo_audit
+from mcp_auditor.audit.performance.static_auditor import BuiltinStaticPerformanceScanner
 from mcp_auditor.audit.privacy.auditor import run_privacy_audit
 from mcp_auditor.audit.production_readiness.auditor import run_production_readiness_audit
 from mcp_auditor.audit.website_security.auditor import run_website_security_audit
@@ -363,6 +364,15 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
         passed += api_db_out.checks_passed
         failed += api_db_out.checks_failed
         skipped += api_db_out.checks_skipped
+
+        perf_static_out = BuiltinStaticPerformanceScanner().scan(
+            root, timeout_seconds=cfg.subprocess_timeout_seconds
+        )
+        all_findings.extend(perf_static_out.findings)
+        engines.append(perf_static_out.engine)
+        passed += perf_static_out.checks_passed
+        failed += perf_static_out.checks_failed
+        skipped += perf_static_out.checks_skipped
 
         # 4. External scanners (optional, never simulated)
         if include_external:
