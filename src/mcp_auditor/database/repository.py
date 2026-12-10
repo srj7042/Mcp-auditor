@@ -11,6 +11,9 @@ from mcp_auditor.core.models import EngineExecutionRecord, FindingCreate
 from mcp_auditor.database.models import (
     AuditHistory,
     AuditReport,
+    ComplianceRule,
+    ComplianceRuleVersion,
+    ConfigurationProfile,
     Finding,
     FindingEvidence,
     FindingReference,
@@ -18,6 +21,7 @@ from mcp_auditor.database.models import (
     Project,
     RemediationAction,
     RemediationPlan,
+    ScanExclusion,
     ScannerEngine,
     ScanRun,
     VerificationRun,
@@ -329,3 +333,75 @@ class AuditorRepository:
         )
         self.session.add(entry)
         return entry
+
+    def add_scan_exclusion(
+        self,
+        project_id: str,
+        *,
+        rule_id: str | None = None,
+        path_pattern: str | None = None,
+        reason: str,
+    ) -> ScanExclusion:
+        excl = ScanExclusion(
+            project_id=project_id,
+            rule_id=rule_id,
+            path_pattern=path_pattern,
+            reason=reason,
+        )
+        self.session.add(excl)
+        self.log_history("project", project_id, "exclusion_added", {"rule_id": rule_id, "path_pattern": path_pattern})
+        self.session.flush()
+        return excl
+
+    def list_scan_exclusions(self, project_id: str) -> list[ScanExclusion]:
+        stmt = select(ScanExclusion).where(ScanExclusion.project_id == project_id)
+        return list(self.session.scalars(stmt).all())
+
+    def upsert_configuration_profile(self, name: str, config_json: dict) -> ConfigurationProfile:
+        existing = self.session.scalar(
+            select(ConfigurationProfile).where(ConfigurationProfile.name == name)
+        )
+        if existing:
+            existing.config_json = config_json
+            self.session.flush()
+            return existing
+        prof = ConfigurationProfile(name=name, config_json=config_json)
+        self.session.add(prof)
+        self.session.flush()
+        return prof
+
+    def get_configuration_profile(self, name: str) -> ConfigurationProfile | None:
+        return self.session.scalar(
+            select(ConfigurationProfile).where(ConfigurationProfile.name == name)
+        )
+
+    def sync_compliance_rules(self) -> int:
+        """Seed or update India compliance rules and versions in SQLite."""
+        from mcp_auditor.audit.compliance.india_auditor import INDIA_COMPLIANCE_RULES
+
+        count = 0
+        for rule in INDIA_COMPLIANCE_RULES:
+            existing = self.session.get(ComplianceRule, rule.rule_id)
+            if not existing:
+                self.session.add(
+                    ComplianceRule(
+                        id=rule.rule_id,
+                        jurisdiction=rule.jurisdiction,
+                        entity_type=rule.applicable_entity_type,
+                        title=rule.title,
+                        source_url=rule.source_url,
+                        manual_review_required=True,
+                    )
+                )
+                self.session.add(
+                    ComplianceRuleVersion(
+                        rule_id=rule.rule_id,
+                        version="1.0",
+                        last_reviewed_date=rule.last_reviewed_date,
+                        effective_date=rule.effective_date,
+                        applicability_conditions=rule.applicability_conditions,
+                    )
+                )
+                count += 1
+        self.session.flush()
+        return count

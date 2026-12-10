@@ -401,7 +401,31 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
         with db.session() as sess:
             repo = AuditorRepository(sess)
             proj = repo.get_or_create_project(name=root.name, root_path=str(root), project_type="application")
-            scan_run = repo.create_scan_run(proj.id, "full_project", {"include_external": include_external})
+            exclusions = repo.list_scan_exclusions(proj.id)
+            if exclusions:
+                import fnmatch
+
+                from mcp_auditor.core.enums import FindingStatus
+
+                for f in all_findings:
+                    for ex in exclusions:
+                        rule_match = (ex.rule_id is None) or (ex.rule_id == f.rule_id)
+                        path_match = (ex.path_pattern is None) or (
+                            f.file_path is not None and fnmatch.fnmatch(f.file_path.replace("\\", "/"), ex.path_pattern)
+                        )
+                        if rule_match and path_match:
+                            f.status = FindingStatus.EXCLUDED
+                            break
+                scores = compute_domain_scores(all_findings, audited_domains=audited_domains, engines=engines)
+
+            snapshot = {
+                "include_external": include_external,
+                "git_revision": info.git_revision,
+                "languages": info.languages,
+                "frameworks": info.frameworks,
+                "is_monorepo": info.is_monorepo,
+            }
+            scan_run = repo.create_scan_run(proj.id, "full_project", snapshot)
             persisted = repo.complete_scan_run(
                 scan_run,
                 status=scan_status,

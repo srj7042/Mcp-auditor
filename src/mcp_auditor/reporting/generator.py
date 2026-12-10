@@ -78,11 +78,21 @@ def _scan_run_to_dict(scan_run: ScanRun) -> dict[str, Any]:
         else None
     )
 
+    snap = scan_run.config_snapshot or {}
+    excluded_count = sum(1 for f in findings_list if f["status"] == "excluded")
+
     return {
         "scan_run_id": scan_run.id,
         "project_name": scan_run.project.name if scan_run.project else "unknown",
         "scan_type": scan_run.scan_type,
         "status": scan_run.status,
+        "git_revision": snap.get("git_revision"),
+        "repository_info": {
+            "languages": snap.get("languages", []),
+            "frameworks": snap.get("frameworks", []),
+            "is_monorepo": snap.get("is_monorepo", False),
+        },
+        "excluded_count": excluded_count,
         "partial_scan_banner": partial_banner,
         "compliance_notice": compliance_notice,
         "started_at": scan_run.started_at.isoformat() if scan_run.started_at else None,
@@ -180,7 +190,8 @@ def _to_markdown(data: dict[str, Any]) -> str:
         f"- **Scan Run ID:** `{data['scan_run_id']}`",
         f"- **Scan Type:** `{data['scan_type']}`",
         f"- **Status:** `{data['status']}`",
-        f"- **Checks Passed:** {data['checks_passed']} | **Failed:** {data['checks_failed']} | **Skipped:** {data['checks_skipped']}",
+        f"- **Git Revision:** `{data.get('git_revision') or 'N/A'}`",
+        f"- **Checks Passed:** {data['checks_passed']} | **Failed:** {data['checks_failed']} | **Skipped:** {data['checks_skipped']} | **Excluded:** {data['excluded_count']}",
         "",
         "## Scanner Engines",
     ])
