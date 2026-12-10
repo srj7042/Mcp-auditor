@@ -77,7 +77,7 @@ Tool call:
 ```
 
 ### 3. Audit a Local Dev Server or Authorized Website
-Website tools require `authorized: true`. Localhost/loopback URLs additionally require `allow_local: true` (SSRF protection):
+Website tools require `authorized: true` **plus** human authorization (interactive MCP elicitation or a one-time `mcp-auditor allow-url <origin>` in your terminal). Localhost/loopback URLs additionally require `allow_local: true` (SSRF protection):
 > *"Audit `http://127.0.0.1:3000` for security headers, privacy, India compliance/Razorpay readiness, and accessibility."*
 
 Tool calls:
@@ -85,23 +85,39 @@ Tool calls:
 // Security headers, cookies, CORS, exposed .env/.git
 { "url": "http://127.0.0.1:3000", "authorized": true, "allow_local": true }
 
-// India legal & Razorpay readiness checklist
+// India legal & Razorpay readiness checklist (readiness checklist, not legal advice)
 { "url": "http://127.0.0.1:3000", "authorized": true, "allow_local": true, "check_razorpay_readiness": true }
 ```
 
-### 4. Generate a Report (SARIF / HTML / Markdown / JSON)
+### 4. Audit API Specs, Dependencies & Generate CycloneDX SBOM
+```json
+// OpenAPI, GraphQL, and DB connection/TLS checks
+{ "project_path": "/path/to/my-app" } // tool: audit_api_specs
+
+// Dependencies + CycloneDX 1.5 SBOM
+{ "project_path": "/path/to/my-app", "include_sbom": true } // tool: audit_dependencies
+```
+
+### 5. Generate a Report (SARIF / HTML / Markdown / JSON)
 ```json
 { "scan_run_id": "<scan_run_id>", "report_format": "sarif", "save_to_file": true }
 ```
-Saved reports and SQLite history are stored in `~/.mcp-auditor/`.
+Saved reports (with Git revision metadata) and SQLite history are stored in `~/.mcp-auditor/` (`0700` dir, `0600` DB).
 
-### 5. Fix Findings Safely (Approval + Backup + Verification)
+### 6. Fix Findings Safely (Approval + Backup + Verification)
+Deterministic auto-patches are supported for `PY-DESER-002` (`yaml.safe_load`), `CODE-DBG-001` (`DEBUG = False`), `INFRA-DOCKER-002` (`USER nobody`), `K8S-PRIV-001` (`privileged: false`), and `NGINX-AUTOINDEX-001` (`autoindex off;`):
 1. **Plan**: `generate_fix_plan` with `{"scan_run_id": "<scan_run_id>"}`
 2. **Preview**: `preview_fix` with `{"action_id": "<action_id>"}`
-3. **Approve**: `approve_fix` with `{"action_id": "<action_id>", "decision": "approved", "approver": "your-name"}`
-4. **Apply**: `apply_approved_fix` with `{"action_id": "<action_id>"}` *(creates a backup in `~/.mcp-auditor/backups/` first)*
-5. **Verify**: `verify_fix` with `{"action_id": "<action_id>"}` *(re-scans to confirm resolution)*
+3. **Approve**: `approve_fix` with `{"action_id": "<action_id>", "decision": "approved"}` *(uses MCP elicitation, or creates a `pending` row requiring `mcp-auditor approve <action_id>` in your terminal)*
+4. **Apply**: `apply_approved_fix` with `{"action_id": "<action_id>"}` *(creates a `0600` backup in `~/.mcp-auditor/backups/` and writes atomically)*
+5. **Verify**: `verify_fix` with `{"action_id": "<action_id>", "run_tests": true, "approve_test_execution": true}` *(validates syntax, re-scans, and optionally runs project tests)*
 6. **Rollback (if needed)**: `rollback_fix` with `{"action_id": "<action_id>"}`
+
+### Docker (Isolated Execution)
+```bash
+docker build -f docker/Dockerfile -t mcp-auditor .
+docker run -i --rm -v /path/to/target:/workspace:ro mcp-auditor
+```
 
 ---
 
