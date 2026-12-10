@@ -183,7 +183,8 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
         annotations=_READONLY_ANN,
         description=(
             "Discover languages, frameworks, package managers, monorepo structure, dependency manifests, "
-            "MCP configs, API specs, infrastructure files, and available external scanners for a local project."
+            "MCP configs, API specs, infrastructure files, and available external scanners for a local project. "
+            "Returns `languages`, `frameworks`, `manifests`, `mcp_configs`, `api_specs`, `infra_files`, and `available_scanners`; writes nothing."
         ),
     )
     def discover_project_targets(
@@ -231,7 +232,8 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
         description=(
             "Audit an MCP client/server configuration JSON file (e.g. .mcp.json, "
             ".cursor/mcp.json, claude_desktop_config.json) for shell execution, unpinned "
-            "packages, hardcoded secrets, and insecure transports."
+            "packages, hardcoded secrets, and insecure transports. "
+            "Returns `scan_run_id`, `scores`, `findings_count`, and `findings`; writes a SQLite scan run."
         ),
     )
     def audit_mcp_config(config_path: str) -> dict[str, Any]:
@@ -270,7 +272,8 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
         annotations=_READONLY_ANN,
         description=(
             "Audit a list of MCP tool definitions (name, description, inputSchema) for "
-            "prompt injection, tool poisoning indicators, and high-privilege capabilities."
+            "prompt injection, tool poisoning indicators, and high-privilege capabilities. "
+            "Returns `scan_run_id`, `scores`, `findings_count`, and `findings`; writes a SQLite scan run."
         ),
     )
     def audit_mcp_tools(tools: list[dict[str, Any]], project_name: str = "mcp-tools") -> dict[str, Any]:
@@ -306,10 +309,10 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
         name="audit_project",
         annotations=_READONLY_ANN,
         description=(
-            "Run a comprehensive local project audit covering MCP configurations, source "
-            "code security, hardcoded secrets, dependency manifests, and infrastructure files. "
-            "Integrates external scanners (Semgrep, Gitleaks, Trivy, Cisco MCP, Snyk Agent) "
-            "when installed and reports unavailable scanners honestly."
+            "Run the full local project audit covering MCP configurations, source code security, "
+            "hardcoded secrets, dependency manifests, infrastructure files, API/DB configs, and static performance together "
+            "(use the individual `audit_*` tools for focused re-runs). Integrates external scanners when installed. "
+            "Returns `scan_run_id`, `status`, `engines`, `scores`, `findings_count`, and `findings`; writes a SQLite scan run."
         ),
     )
     async def audit_project(
@@ -530,7 +533,10 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
     @mcp.tool(
         name="audit_code_security",
         annotations=_READONLY_ANN,
-        description="Audit source code for vulnerabilities using built-in AST/pattern rules and optional Semgrep.",
+        description=(
+            "Audit source code for vulnerabilities using built-in AST/pattern rules and optional Semgrep/Bandit (focused re-run). "
+            "Returns `scan_run_id`, `status`, `engines`, `scores`, `findings_count`, and `findings`; writes a SQLite scan run."
+        ),
     )
     def audit_code_security(project_path: str, include_semgrep: bool = True) -> dict[str, Any]:
         root = validate_safe_path(project_path)
@@ -545,7 +551,10 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
     @mcp.tool(
         name="audit_dependencies",
         annotations=_READONLY_ANN,
-        description="Audit dependency manifests and lockfiles for supply-chain risks and CVEs (built-in + optional Trivy/OSV-Scanner).",
+        description=(
+            "Audit dependency manifests and lockfiles for supply-chain risks and CVEs (built-in + optional Trivy/OSV-Scanner; focused re-run). "
+            "Returns `scan_run_id`, `status`, `engines`, `scores`, `findings_count`, `findings`, and optional `sbom`; writes a SQLite scan run."
+        ),
     )
     def audit_dependencies(
         project_path: str,
@@ -569,7 +578,10 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
     @mcp.tool(
         name="audit_secrets",
         annotations=_READONLY_ANN,
-        description="Scan working tree and Git commit history for exposed secrets (built-in + optional Gitleaks).",
+        description=(
+            "Scan working tree and Git commit history for exposed secrets (built-in + optional Gitleaks; focused re-run). "
+            "Returns `scan_run_id`, `status`, `engines`, `scores`, `findings_count`, and `findings`; writes a SQLite scan run."
+        ),
     )
     def audit_secrets(
         project_path: str,
@@ -589,7 +601,10 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
     @mcp.tool(
         name="audit_infrastructure",
         annotations=_READONLY_ANN,
-        description="Audit Dockerfiles, Compose, Kubernetes, Helm, Nginx, GitHub Actions, and Terraform configs (built-in + optional Trivy/Checkov).",
+        description=(
+            "Audit Dockerfiles, Compose, Kubernetes, Helm, Nginx, GitHub Actions, and Terraform configs (built-in + optional Trivy/Checkov; focused re-run). "
+            "Returns `scan_run_id`, `status`, `engines`, `scores`, `findings_count`, and `findings`; writes a SQLite scan run."
+        ),
     )
     def audit_infrastructure(project_path: str, include_trivy: bool = True) -> dict[str, Any]:
         root = validate_safe_path(project_path)
@@ -604,7 +619,10 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
     @mcp.tool(
         name="audit_api_specs",
         annotations=_READONLY_ANN,
-        description="Static audit of OpenAPI specs, GraphQL configurations, and database connection security in a repository.",
+        description=(
+            "Static audit of OpenAPI specs, GraphQL configurations, and database connection security in a repository (focused re-run). "
+            "Returns `scan_run_id`, `status`, `engines`, `scores`, `findings_count`, and `findings`; writes a SQLite scan run."
+        ),
     )
     def audit_api_specs(project_path: str) -> dict[str, Any]:
         root = validate_safe_path(project_path)
@@ -616,8 +634,10 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
         name="audit_website_headers",
         annotations=_READONLY_ANN,
         description=(
-            "Run passive HTTP security header, cookie, and CORS checks on an authorized URL. "
-            "Requires human authorization via allowlist or MCP elicitation; localhost requires allow_local=True."
+            "Quick HTTP security header, cookie, and CORS-only check on an authorized URL "
+            "(use `audit_website` for the full website audit including exposed paths and OWASP ZAP). "
+            "Requires human authorization via allowlist or MCP elicitation; localhost requires `allow_local=True`. "
+            "Returns `scan_run_id`, `url`, `status_code`, `status`, `scores`, `findings_count`, and `findings`; writes a SQLite scan run."
         ),
     )
     async def audit_website_headers(
@@ -639,8 +659,9 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
         name="audit_website",
         annotations=_READONLY_ANN,
         description=(
-            "Run authorized passive website security audit (security headers, cookies, CORS, "
-            "exposed .env/.git, mixed content, and optional OWASP ZAP). Blocks unauthorized or SSRF targets."
+            "Run the full authorized passive website security audit (security headers, cookies, CORS, "
+            "exposed .env/.git, mixed content, and optional OWASP ZAP). Blocks unauthorized or SSRF targets. "
+            "Returns `scan_run_id`, `url`, `status_code`, `status`, `limitations`, `engines`, `scores`, `findings_count`, and `findings`; writes a SQLite scan run."
         ),
     )
     async def audit_website(
@@ -710,7 +731,8 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
         annotations=_READONLY_ANN,
         description=(
             "Audit an authorized website for Privacy Policy links, pre-selected consent boxes, "
-            "un-gated third-party trackers, and form data-use notices."
+            "un-gated third-party trackers, and form data-use notices. "
+            "Returns `scan_run_id`, `scores`, `findings_count`, and `findings`; writes a SQLite scan run."
         ),
     )
     async def audit_website_privacy(
@@ -759,7 +781,8 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
         description=(
             "Readiness checklist, not legal advice: preliminary Indian legal & business website checks "
             "(DPDP Act 2023, IT Act 2000, E-Commerce Rules 2020, and optional Razorpay readiness checklist) "
-            "on an authorized URL. Missing details produce INPUT_REQUIRED findings and are never fabricated."
+            "on an authorized URL. Missing details produce INPUT_REQUIRED findings and are never fabricated. "
+            "Returns `scan_run_id`, `disclaimer`, `razorpay_readiness_checklist`, `scores`, `findings_count`, and `findings`; writes a SQLite scan run."
         ),
     )
     async def audit_website_compliance(
@@ -810,7 +833,8 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
         annotations=_READONLY_ANN,
         description=(
             "Inspect an authorized website for potential deceptive interface patterns "
-            "(confirm shaming, false urgency, drip pricing, preselected add-ons)."
+            "(confirm shaming, false urgency, drip pricing, preselected add-ons). "
+            "Returns `scan_run_id`, `scores`, `findings_count`, and `findings`; writes a SQLite scan run."
         ),
     )
     async def audit_dark_patterns(
@@ -854,8 +878,8 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
         name="audit_accessibility",
         annotations=_READONLY_ANN,
         description=(
-            "Run WCAG 2.2 AA baseline accessibility checks on an authorized URL. "
-            "Lists issues requiring manual assistive-technology testing."
+            "Run WCAG 2.2 AA baseline accessibility checks on an authorized URL and list issues requiring manual assistive-technology testing. "
+            "Returns `scan_run_id`, `manual_testing_required`, `scores`, `findings_count`, and `findings`; writes a SQLite scan run."
         ),
     )
     async def audit_accessibility(
@@ -901,8 +925,9 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
         name="audit_performance_seo",
         annotations=_READONLY_ANN,
         description=(
-            "Audit an authorized URL for SEO metadata, robots.txt, sitemap.xml, "
-            "render-blocking scripts, and optional Lighthouse CLI."
+            "Use when auditing page performance, SEO metadata, robots.txt, sitemap.xml, and render-blocking scripts on an authorized URL "
+            "(requires human URL authorization via allowlist or MCP elicitation; optionally runs Lighthouse CLI). "
+            "Returns `scan_run_id`, `status`, `metrics`, `engines`, `scores`, `findings_count`, and `findings`; writes a SQLite scan run."
         ),
     )
     async def audit_performance_seo(
@@ -952,7 +977,10 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
     @mcp.tool(
         name="audit_production_readiness",
         annotations=_READONLY_ANN,
-        description="Inspect a local project for production-readiness indicators and generate a release checklist.",
+        description=(
+            "Inspect a local project for production-readiness indicators and generate a release checklist. "
+            "Returns `scan_run_id`, `checklist`, `disclaimer`, `scores`, `findings_count`, and `findings`; writes a SQLite scan run."
+        ),
     )
     def audit_production_readiness(project_path: str) -> dict[str, Any]:
         root = validate_safe_path(project_path)
@@ -986,7 +1014,11 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
     @mcp.tool(
         name="get_audit_status",
         annotations=_READONLY_ANN,
-        description="Get status, scores, and engine execution summary for a scan run.",
+        description=(
+            "Use to check the status, scores, and engine execution summary of a completed or partial scan; "
+            "requires a `scan_run_id` from an earlier `audit_*` call. "
+            "Returns `scan_run_id`, `scan_type`, `status`, `checks_passed`, `checks_failed`, `checks_skipped`, `scores`, `findings_count`, and `engines`; writes nothing."
+        ),
     )
     def get_audit_status(scan_run_id: str) -> dict[str, Any]:
         with db.session() as sess:
@@ -1017,7 +1049,11 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
     @mcp.tool(
         name="compare_audit_runs",
         annotations=_READONLY_ANN,
-        description="Compare two scan runs to show resolved findings, new findings, and remaining findings.",
+        description=(
+            "Use to compare two scans before and after remediation or code changes to see what was resolved or introduced; "
+            "requires `baseline_run_id` and `current_run_id` from earlier `audit_*` calls. "
+            "Returns `resolved_count`, `new_count`, `unchanged_count`, `resolved`, and `new`; writes nothing."
+        ),
     )
     def compare_audit_runs(baseline_run_id: str, current_run_id: str) -> dict[str, Any]:
         with db.session() as sess:
@@ -1056,7 +1092,11 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
     @mcp.tool(
         name="preview_fix",
         annotations=_READONLY_ANN,
-        description="Preview the exact unified diff patch, safety level, and side effects for a remediation action.",
+        description=(
+            "Preview the exact unified diff patch, safety level, and side effects for a remediation action; "
+            "requires an `action_id` from `generate_fix_plan`. "
+            "Returns `action_id`, `finding_id`, `safety_level`, `status`, `target_file`, `proposed_patch`, `side_effects`, `tests_required`, and `verification_procedure`; writes nothing."
+        ),
     )
     def preview_fix(action_id: str) -> dict[str, Any]:
         with db.session() as sess:
@@ -1079,7 +1119,11 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
     @mcp.tool(
         name="get_audit_findings",
         annotations=_READONLY_ANN,
-        description="Retrieve persisted audit findings filtered by scan_run_id, severity, or category.",
+        description=(
+            "Use to retrieve or filter persisted findings after a scan (by `scan_run_id`, `severity`, or `category`); "
+            "optionally uses a `scan_run_id` from an earlier `audit_*` call. "
+            "Returns `count` and `findings` (with `untrusted_evidence`); writes nothing."
+        ),
     )
     def get_audit_findings(
         scan_run_id: str | None = None,
@@ -1101,7 +1145,11 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
     @mcp.tool(
         name="generate_audit_report",
         annotations=_READONLY_ANN,
-        description="Generate an evidence-backed audit report in json, markdown, html, or sarif format.",
+        description=(
+            "Use to export an evidence-backed audit report in `json`, `markdown`, `html`, or `sarif` format; "
+            "requires a `scan_run_id` from an earlier `audit_*` call. "
+            "Returns `scan_run_id`, `format`, `output_path`, and `content`; writes an `AuditReport` row in SQLite and a file under `~/.mcp-auditor/reports/` when `save_to_file=True`."
+        ),
     )
     def generate_audit_report(
         scan_run_id: str,
@@ -1134,8 +1182,9 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
         name="generate_fix_plan",
         annotations=_READONLY_ANN,
         description=(
-            "Generate a remediation plan for a scan run with safety levels, root causes, "
-            "and exact unified diff patch previews where supported. Never modifies files."
+            "Generate a remediation plan for a scan run with safety levels, root causes, and exact unified diff patch previews where supported; "
+            "requires a `scan_run_id` from an earlier `audit_*` call. "
+            "Returns `plan_id`, `scan_run_id`, `actions_count`, and `actions`; writes `RemediationPlan` and `RemediationAction` rows in SQLite, never modifies project files."
         ),
     )
     def generate_fix_plan(scan_run_id: str) -> dict[str, Any]:
@@ -1190,8 +1239,9 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
         name="approve_fix",
         annotations=_STATEFUL_ANN,
         description=(
-            "Request out-of-band human approval for a remediation action via MCP elicitation, "
-            "or create a pending approval requiring terminal confirmation (`mcp-auditor approve`)."
+            "Use after `preview_fix` to request out-of-band human approval for a remediation action before calling `apply_approved_fix`; "
+            "requires an `action_id` from `generate_fix_plan`. Uses MCP elicitation, or records a `pending` row requiring `mcp-auditor approve <action_id>` in a terminal. "
+            "Returns `approval_id`, `action_id`, `decision`, and `approver` (or `pending` instructions); writes a `FixApproval` row in SQLite, never modifies project files."
         ),
     )
     async def approve_fix(
@@ -1299,8 +1349,9 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
         name="apply_approved_fix",
         annotations=_DESTRUCTIVE_ANN,
         description=(
-            "Apply a remediation action ONLY if it has an explicit 'approved' record. "
-            "Automatically creates a backup before modifying the target file."
+            "Apply a remediation action ONLY if it has an explicit, unexpired, unconsumed 'approved' record matching the file and patch hashes; "
+            "requires an `action_id` approved via `approve_fix` or `mcp-auditor approve`. "
+            "Returns `action_id`, `status`, `target_file`, `backup_path`, and `patched_file_sha256`; writes a `0600` backup, modifies the target file atomically, and updates SQLite."
         ),
     )
     def apply_approved_fix(action_id: str) -> dict[str, Any]:
@@ -1322,10 +1373,9 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
         name="verify_fix",
         annotations=_STATEFUL_ANN,
         description=(
-            "Verify an applied remediation by validating syntax, re-scanning for the finding, "
-            "and optionally running the detected project test suite. Running tests executes repository "
-            "code and requires out-of-band human approval via MCP elicitation or `mcp-auditor approve-tests` "
-            "(the `approve_test_execution` parameter is deprecated and ignored)."
+            "Use after `apply_approved_fix` to verify syntax and re-scan for the finding, and optionally run the detected project test suite "
+            "(running tests executes repo code and requires human approval via MCP elicitation or `mcp-auditor approve-tests`; `approve_test_execution` is deprecated and ignored). "
+            "Returns `verification_id`, `action_id`, `status`, `finding_resolved`, `syntax_valid`, `tests_passed`, `details`, and optional `untrusted_evidence`; writes a `VerificationRun` row in SQLite."
         ),
     )
     async def verify_fix(
@@ -1502,7 +1552,11 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
     @mcp.tool(
         name="rollback_fix",
         annotations=_DESTRUCTIVE_ANN,
-        description="Rollback an applied remediation action using its pre-edit backup.",
+        description=(
+            "Use when an applied fix failed verification or caused regressions to restore the target file from its pre-edit backup; "
+            "requires an `action_id` that was previously applied with `apply_approved_fix` (refuses if the file was modified externally since apply). "
+            "Returns `action_id`, `status`, `restored_file`, and `backup_path`; overwrites the target file atomically from backup and updates SQLite."
+        ),
     )
     def rollback_fix(action_id: str) -> dict[str, Any]:
         with db.session() as sess:
