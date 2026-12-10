@@ -3,8 +3,6 @@
 import re
 import time
 
-import httpx
-
 from mcp_auditor.core.enums import (
     AuditCategory,
     Confidence,
@@ -19,7 +17,7 @@ from mcp_auditor.core.models import (
     ReferenceItem,
 )
 from mcp_auditor.scanners.base import ScannerOutput
-from mcp_auditor.security.url_guard import validate_target_url
+from mcp_auditor.security.url_guard import safe_http_get
 
 DARK_PATTERN_RULES: list[tuple[str, str, re.Pattern[str], str, str]] = [
     (
@@ -108,11 +106,11 @@ def run_dark_pattern_audit(
     timeout_seconds: int = 15,
 ) -> ScannerOutput:
     """Fetch an authorized URL and check for dark pattern indicators."""
-    safe_url = validate_target_url(url, authorized=authorized, allow_local=allow_local)
     start = time.monotonic()
-    with httpx.Client(timeout=timeout_seconds, follow_redirects=True) as client:
-        resp = client.get(safe_url)
-    findings, passed, failed = analyze_dark_patterns_html(str(resp.url), resp.text[:500_000])
+    final_url, resp = safe_http_get(
+        url, authorized=authorized, allow_local=allow_local, timeout_seconds=timeout_seconds
+    )
+    findings, passed, failed = analyze_dark_patterns_html(final_url, resp.text[:500_000])
     duration_ms = int((time.monotonic() - start) * 1000)
     return ScannerOutput(
         engine=EngineExecutionRecord(

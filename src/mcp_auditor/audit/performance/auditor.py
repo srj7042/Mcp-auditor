@@ -23,7 +23,7 @@ from mcp_auditor.core.models import (
 )
 from mcp_auditor.scanners.base import ScannerOutput
 from mcp_auditor.security.subprocess_runner import find_binary
-from mcp_auditor.security.url_guard import validate_target_url
+from mcp_auditor.security.url_guard import safe_http_get, validate_target_url
 
 
 class _SeoPerfHTMLParser(HTMLParser):
@@ -108,8 +108,10 @@ def run_performance_seo_audit(
     failed = 0
     skipped = 0
 
-    with httpx.Client(timeout=timeout_seconds, follow_redirects=True) as client:
-        resp = client.get(safe_url)
+    with httpx.Client(timeout=timeout_seconds, follow_redirects=False) as client:
+        final_url, resp = safe_http_get(
+            safe_url, authorized=authorized, allow_local=allow_local, timeout_seconds=timeout_seconds, client=client
+        )
         html_body = resp.text[:500_000]
         parser = _SeoPerfHTMLParser()
         parser.feed(html_body)
@@ -126,7 +128,7 @@ def run_performance_seo_audit(
                     confidence=Confidence.CONFIRMED,
                     status=FindingStatus.CONFIRMED,
                     engine_name="mcp-auditor-perf-seo",
-                    evidence=[EvidenceItem(evidence_type="dom", content_redacted="No meta description", location=str(resp.url))],
+                    evidence=[EvidenceItem(evidence_type="dom", content_redacted="No meta description", location=final_url)],
                     suggested_fix="Add a concise <meta name='description' content='...'> in <head>.",
                 )
             )
@@ -145,7 +147,7 @@ def run_performance_seo_audit(
                     confidence=Confidence.CONFIRMED,
                     status=FindingStatus.CONFIRMED,
                     engine_name="mcp-auditor-perf-seo",
-                    evidence=[EvidenceItem(evidence_type="dom", content_redacted="No canonical link", location=str(resp.url))],
+                    evidence=[EvidenceItem(evidence_type="dom", content_redacted="No canonical link", location=final_url)],
                     suggested_fix="Add <link rel='canonical' href='...'> in <head>.",
                 )
             )
@@ -164,7 +166,7 @@ def run_performance_seo_audit(
                     confidence=Confidence.CONFIRMED,
                     status=FindingStatus.CONFIRMED,
                     engine_name="mcp-auditor-perf-seo",
-                    evidence=[EvidenceItem(evidence_type="dom", content_redacted="No og:title meta tag", location=str(resp.url))],
+                    evidence=[EvidenceItem(evidence_type="dom", content_redacted="No og:title meta tag", location=final_url)],
                     suggested_fix="Add og:title, og:description, and og:image meta tags.",
                 )
             )
@@ -181,18 +183,24 @@ def run_performance_seo_audit(
                     confidence=Confidence.HIGH,
                     status=FindingStatus.CONFIRMED,
                     engine_name="mcp-auditor-perf-seo",
-                    evidence=[EvidenceItem(evidence_type="dom_element", content_redacted=parser.render_blocking_scripts[0], location=str(resp.url))],
+                    evidence=[EvidenceItem(evidence_type="dom_element", content_redacted=parser.render_blocking_scripts[0], location=final_url)],
                     suggested_fix="Add 'defer' or 'async' to non-critical head scripts.",
                 )
             )
 
-        base = f"{urlparse(str(resp.url)).scheme}://{urlparse(str(resp.url)).netloc}"
+        base = f"{urlparse(final_url).scheme}://{urlparse(final_url).netloc}"
         for path_name, rule_id, title in (
             ("/robots.txt", "SEO-004", "Missing robots.txt"),
             ("/sitemap.xml", "SEO-005", "Missing sitemap.xml"),
         ):
             try:
-                probe = client.get(urljoin(base, path_name))
+                _, probe = safe_http_get(
+                    urljoin(base, path_name),
+                    authorized=authorized,
+                    allow_local=allow_local,
+                    timeout_seconds=timeout_seconds,
+                    client=client,
+                )
                 if probe.status_code != 200 or not re.search(r"\S", probe.text):
                     failed += 1
                     findings.append(

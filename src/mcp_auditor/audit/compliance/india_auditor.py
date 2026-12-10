@@ -26,7 +26,7 @@ from mcp_auditor.core.models import (
     ReferenceItem,
 )
 from mcp_auditor.scanners.base import ScannerOutput
-from mcp_auditor.security.url_guard import validate_target_url
+from mcp_auditor.security.url_guard import safe_http_get, validate_target_url
 
 
 @dataclass(frozen=True)
@@ -163,21 +163,29 @@ def run_india_compliance_audit(
     failed = 0
     razorpay_checklist: dict[str, str] = {}
 
-    with httpx.Client(timeout=timeout_seconds, follow_redirects=True) as client:
-        home_resp = client.get(safe_url)
+    with httpx.Client(timeout=timeout_seconds, follow_redirects=False) as client:
+        final_home_url, home_resp = safe_http_get(
+            safe_url, authorized=authorized, allow_local=allow_local, timeout_seconds=timeout_seconds, client=client
+        )
         home_lower = home_resp.text.lower()
-        base = f"{urlparse(str(home_resp.url)).scheme}://{urlparse(str(home_resp.url)).netloc}"
+        base = f"{urlparse(final_home_url).scheme}://{urlparse(final_home_url).netloc}"
 
         for rule in INDIA_COMPLIANCE_RULES:
             found_in_home = any(kw in home_lower for kw in rule.keywords)
-            found_url: str | None = str(home_resp.url) if found_in_home else None
+            found_url: str | None = final_home_url if found_in_home else None
 
             if not found_in_home:
                 for cand in rule.candidate_paths:
                     try:
-                        probe = client.get(urljoin(base, cand))
+                        probe_url, probe = safe_http_get(
+                            urljoin(base, cand),
+                            authorized=authorized,
+                            allow_local=allow_local,
+                            timeout_seconds=timeout_seconds,
+                            client=client,
+                        )
                         if probe.status_code == 200 and len(probe.text.strip()) > 20 and probe.text != home_resp.text:
-                            found_url = str(probe.url)
+                            found_url = probe_url
                             break
                     except httpx.HTTPError:
                         continue
@@ -213,7 +221,7 @@ def run_india_compliance_audit(
                                 content_redacted=(
                                     f"Checked homepage and paths {list(rule.candidate_paths)}; not detected."
                                 ),
-                                location=str(home_resp.url),
+                                location=final_home_url,
                                 metadata={
                                     "rule_id": rule.rule_id,
                                     "jurisdiction": rule.jurisdiction,

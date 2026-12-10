@@ -22,7 +22,7 @@ from mcp_auditor.core.models import (
 )
 from mcp_auditor.scanners.base import ScannerOutput
 from mcp_auditor.security.redaction import redact_text
-from mcp_auditor.security.url_guard import validate_target_url
+from mcp_auditor.security.url_guard import safe_http_get, validate_target_url
 
 _REQUIRED_HEADERS: list[tuple[str, str, str, Severity, str]] = [
     (
@@ -312,12 +312,19 @@ def run_website_security_audit(
 
     with httpx.Client(
         timeout=timeout_seconds,
-        follow_redirects=True,
+        follow_redirects=False,
         headers={"User-Agent": "MCP-Auditor/0.1.0 (Passive Security Check)"},
     ) as client:
-        resp = client.get(safe_url, headers={"Origin": "https://untrusted.example"})
+        final_url, resp = safe_http_get(
+            safe_url,
+            authorized=authorized,
+            allow_local=allow_local,
+            timeout_seconds=timeout_seconds,
+            headers={"Origin": "https://untrusted.example"},
+            client=client,
+        )
         f_list, p, fl = inspect_http_response(
-            str(resp.url),
+            final_url,
             resp.headers,
             body=resp.text[:500_000],
             status_code=resp.status_code,
@@ -327,11 +334,17 @@ def run_website_security_audit(
         failed += fl
 
         if check_exposed_paths:
-            base = f"{urlparse(str(resp.url)).scheme}://{urlparse(str(resp.url)).netloc}"
+            base = f"{urlparse(final_url).scheme}://{urlparse(final_url).netloc}"
             for rel_path, rule_id, title, sev in _EXPOSED_PATHS:
                 probe_url = urljoin(base, rel_path)
                 try:
-                    probe = client.get(probe_url)
+                    _, probe = safe_http_get(
+                        probe_url,
+                        authorized=authorized,
+                        allow_local=allow_local,
+                        timeout_seconds=timeout_seconds,
+                        client=client,
+                    )
                     text_lower = probe.text.lower()
                     is_exposed = False
                     if probe.status_code == 200 and probe.text.strip():
@@ -380,7 +393,7 @@ def run_website_security_audit(
         checks_failed=failed,
     )
     meta = {
-        "final_url": str(resp.url),
+        "final_url": final_url,
         "status_code": resp.status_code,
         "limitations": [
             "URL-only passive HTTP audit cannot inspect backend source code, database configs, "

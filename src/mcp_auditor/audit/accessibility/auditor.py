@@ -4,8 +4,6 @@ import time
 from html.parser import HTMLParser
 from typing import Any
 
-import httpx
-
 from mcp_auditor.core.enums import (
     AuditCategory,
     Confidence,
@@ -20,7 +18,7 @@ from mcp_auditor.core.models import (
     ReferenceItem,
 )
 from mcp_auditor.scanners.base import ScannerOutput
-from mcp_auditor.security.url_guard import validate_target_url
+from mcp_auditor.security.url_guard import safe_http_get
 
 
 class _A11yHTMLParser(HTMLParser):
@@ -247,11 +245,11 @@ def run_accessibility_audit(
     timeout_seconds: int = 15,
 ) -> tuple[ScannerOutput, dict[str, Any]]:
     """Fetch an authorized URL and run WCAG 2.2 AA baseline HTML checks."""
-    safe_url = validate_target_url(url, authorized=authorized, allow_local=allow_local)
     start = time.monotonic()
-    with httpx.Client(timeout=timeout_seconds, follow_redirects=True) as client:
-        resp = client.get(safe_url)
-    findings, passed, failed = analyze_accessibility_html(str(resp.url), resp.text[:500_000])
+    final_url, resp = safe_http_get(
+        url, authorized=authorized, allow_local=allow_local, timeout_seconds=timeout_seconds
+    )
+    findings, passed, failed = analyze_accessibility_html(final_url, resp.text[:500_000])
     duration_ms = int((time.monotonic() - start) * 1000)
     output = ScannerOutput(
         engine=EngineExecutionRecord(
