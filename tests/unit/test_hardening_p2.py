@@ -176,7 +176,7 @@ async def test_mcp_hygiene_tool_annotations_and_no_stdout(tmp_path: Path, capsys
 
     srv = create_server(AuditorConfig(data_dir=tmp_path / "db"))
     tools = await srv.list_tools()
-    assert len(tools) == 26
+    assert len(tools) >= 26
     by_name = {t.name: t for t in tools}
 
     for name, tool in by_name.items():

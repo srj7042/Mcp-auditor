@@ -15,6 +15,7 @@ from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
 from mcp_auditor.audit.accessibility.auditor import run_accessibility_audit
+from mcp_auditor.audit.api_security.auditor import BuiltinApiAndDbScanner
 from mcp_auditor.audit.code_security.builtin_scanner import BuiltinCodeScanner
 from mcp_auditor.audit.code_security.git_history_scanner import GitHistorySecretScanner
 from mcp_auditor.audit.compliance.india_auditor import run_india_compliance_audit
@@ -354,6 +355,15 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
         failed += git_out.checks_failed
         skipped += git_out.checks_skipped
 
+        api_db_out = BuiltinApiAndDbScanner().scan(
+            root, timeout_seconds=cfg.subprocess_timeout_seconds
+        )
+        all_findings.extend(api_db_out.findings)
+        engines.append(api_db_out.engine)
+        passed += api_db_out.checks_passed
+        failed += api_db_out.checks_failed
+        skipped += api_db_out.checks_skipped
+
         # 4. External scanners (optional, never simulated)
         if include_external:
             for adapter in (
@@ -517,7 +527,7 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
     @mcp.tool(
         name="audit_infrastructure",
         annotations=_READONLY_ANN,
-        description="Audit Dockerfiles, Compose files, GitHub Actions workflows, and Terraform configs (built-in + optional Trivy).",
+        description="Audit Dockerfiles, Compose, Kubernetes, Helm, Nginx, GitHub Actions, and Terraform configs (built-in + optional Trivy/Checkov).",
     )
     def audit_infrastructure(project_path: str, include_trivy: bool = True) -> dict[str, Any]:
         root = validate_safe_path(project_path)
@@ -528,6 +538,17 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
             adapters.append(TrivyAdapter())
             adapters.append(CheckovAdapter())
         return _run_scoped_adapters(root, "infrastructure", adapters)
+
+    @mcp.tool(
+        name="audit_api_specs",
+        annotations=_READONLY_ANN,
+        description="Static audit of OpenAPI specs, GraphQL configurations, and database connection security in a repository.",
+    )
+    def audit_api_specs(project_path: str) -> dict[str, Any]:
+        root = validate_safe_path(project_path)
+        if not root.is_dir():
+            raise ValueError(f"Project path '{root}' is not a directory.")
+        return _run_scoped_adapters(root, "api_and_database", [BuiltinApiAndDbScanner()])
 
     @mcp.tool(
         name="audit_website_headers",

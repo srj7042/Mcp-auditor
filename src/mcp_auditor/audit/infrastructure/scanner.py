@@ -53,6 +53,10 @@ class BuiltinInfrastructureScanner(ScannerAdapter):
                 f_list, p, fl = self._scan_github_actions(file_path, rel)
             elif file_path.suffix.lower() == ".tf":
                 f_list, p, fl = self._scan_terraform(file_path, rel)
+            elif name == "nginx.conf" or name.endswith(".nginx.conf"):
+                f_list, p, fl = self._scan_nginx(file_path, rel)
+            elif file_path.suffix.lower() in (".yml", ".yaml"):
+                f_list, p, fl = self._scan_k8s_or_helm_yaml(file_path, rel)
             else:
                 continue
 
@@ -294,6 +298,195 @@ class BuiltinInfrastructureScanner(ScannerAdapter):
                         suggested_fix="Restrict CIDR blocks to specific trusted IP ranges or security groups.",
                     )
                 )
+            if re.search(r'(?i)(\\?"Action\\?"\s*:\s*\\?"\*\\?"|actions\s*=\s*\[\s*"\*"\s*\])', raw):
+                failed += 1
+                findings.append(
+                    FindingCreate(
+                        rule_id="INFRA-TF-002",
+                        title="Terraform IAM policy grants wildcard '*' action",
+                        description="Wildcard IAM actions violate least privilege and allow full service takeover.",
+                        category=AuditCategory.INFRASTRUCTURE,
+                        severity=Severity.HIGH,
+                        confidence=Confidence.HIGH,
+                        status=FindingStatus.CONFIRMED,
+                        file_path=rel,
+                        line_start=idx,
+                        line_end=idx,
+                        engine_name=self.name,
+                        evidence=[EvidenceItem(evidence_type="terraform", content_redacted=raw.strip(), location=f"{rel}:{idx}")],
+                        suggested_fix="Scope IAM actions to the specific operations required.",
+                        references=[ReferenceItem(ref_type="CWE", ref_value="CWE-269")],
+                    )
+                )
+            if re.search(r'(?i)acl\s*=\s*"public-read(-write)?"', raw):
+                failed += 1
+                findings.append(
+                    FindingCreate(
+                        rule_id="INFRA-TF-003",
+                        title="Terraform storage bucket configured with public ACL",
+                        description="Public-read/public-read-write ACLs can expose sensitive stored objects.",
+                        category=AuditCategory.INFRASTRUCTURE,
+                        severity=Severity.HIGH,
+                        confidence=Confidence.CONFIRMED,
+                        status=FindingStatus.CONFIRMED,
+                        file_path=rel,
+                        line_start=idx,
+                        line_end=idx,
+                        engine_name=self.name,
+                        evidence=[EvidenceItem(evidence_type="terraform", content_redacted=raw.strip(), location=f"{rel}:{idx}")],
+                        suggested_fix="Set acl = 'private' and enable block-public-access.",
+                    )
+                )
+        if failed == 0:
+            passed += 1
+        return findings, passed, failed
+
+    def _scan_nginx(self, path: Path, rel: str) -> tuple[list[FindingCreate], int, int]:
+        findings: list[FindingCreate] = []
+        passed = 0
+        failed = 0
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            return findings, passed, failed
+
+        for idx, raw in enumerate(lines, start=1):
+            if re.search(r"(?i)\bautoindex\s+on\s*;", raw):
+                failed += 1
+                findings.append(
+                    FindingCreate(
+                        rule_id="NGINX-AUTOINDEX-001",
+                        title="Nginx directory listing enabled (autoindex on)",
+                        description="autoindex on; exposes directory contents to any visitor.",
+                        category=AuditCategory.INFRASTRUCTURE,
+                        severity=Severity.MEDIUM,
+                        confidence=Confidence.CONFIRMED,
+                        status=FindingStatus.CONFIRMED,
+                        file_path=rel,
+                        line_start=idx,
+                        line_end=idx,
+                        engine_name=self.name,
+                        evidence=[EvidenceItem(evidence_type="nginx", content_redacted=raw.strip(), location=f"{rel}:{idx}")],
+                        suggested_fix="Set 'autoindex off;'.",
+                    )
+                )
+            if re.search(r"(?i)ssl_protocols[^;]*\bTLSv1(\.1)?\b", raw):
+                failed += 1
+                findings.append(
+                    FindingCreate(
+                        rule_id="NGINX-TLS-001",
+                        title="Nginx enables deprecated TLS 1.0 / 1.1 protocol",
+                        description="TLS 1.0 and 1.1 are deprecated and vulnerable to downgrade attacks.",
+                        category=AuditCategory.INFRASTRUCTURE,
+                        severity=Severity.MEDIUM,
+                        confidence=Confidence.CONFIRMED,
+                        status=FindingStatus.CONFIRMED,
+                        file_path=rel,
+                        line_start=idx,
+                        line_end=idx,
+                        engine_name=self.name,
+                        evidence=[EvidenceItem(evidence_type="nginx", content_redacted=raw.strip(), location=f"{rel}:{idx}")],
+                        suggested_fix="Restrict ssl_protocols to 'TLSv1.2 TLSv1.3;'.",
+                    )
+                )
+        if failed == 0:
+            passed += 1
+        return findings, passed, failed
+
+    def _scan_k8s_or_helm_yaml(self, path: Path, rel: str) -> tuple[list[FindingCreate], int, int]:
+        findings: list[FindingCreate] = []
+        passed = 0
+        failed = 0
+        try:
+            content = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return findings, passed, failed
+
+        is_helm_values = path.name == "values.yaml" and (path.parent / "Chart.yaml").is_file()
+        is_k8s = "apiVersion:" in content and "kind:" in content
+        if not (is_k8s or is_helm_values):
+            return findings, passed, failed
+
+        lines = content.splitlines()
+        for idx, raw in enumerate(lines, start=1):
+            if re.search(r"privileged:\s*true", raw, re.IGNORECASE):
+                failed += 1
+                findings.append(
+                    FindingCreate(
+                        rule_id="K8S-PRIV-001",
+                        title="Kubernetes/Helm container configured with privileged: true",
+                        description="Privileged pods bypass container isolation and gain host-level capabilities.",
+                        category=AuditCategory.INFRASTRUCTURE,
+                        severity=Severity.HIGH,
+                        confidence=Confidence.CONFIRMED,
+                        status=FindingStatus.CONFIRMED,
+                        file_path=rel,
+                        line_start=idx,
+                        line_end=idx,
+                        engine_name=self.name,
+                        evidence=[EvidenceItem(evidence_type="k8s_yaml", content_redacted=raw.strip(), location=f"{rel}:{idx}")],
+                        suggested_fix="Set 'privileged: false' in container securityContext.",
+                        references=[ReferenceItem(ref_type="CWE", ref_value="CWE-250")],
+                    )
+                )
+            if re.search(r"(?i)(hostNetwork:\s*true|hostPID:\s*true|hostPath:)", raw):
+                failed += 1
+                findings.append(
+                    FindingCreate(
+                        rule_id="K8S-HOST-001",
+                        title="Kubernetes manifest exposes host namespace or hostPath volume",
+                        description="Sharing hostNetwork/hostPID or mounting hostPath weakens pod isolation.",
+                        category=AuditCategory.INFRASTRUCTURE,
+                        severity=Severity.HIGH,
+                        confidence=Confidence.CONFIRMED,
+                        status=FindingStatus.CONFIRMED,
+                        file_path=rel,
+                        line_start=idx,
+                        line_end=idx,
+                        engine_name=self.name,
+                        evidence=[EvidenceItem(evidence_type="k8s_yaml", content_redacted=raw.strip(), location=f"{rel}:{idx}")],
+                        suggested_fix="Disable hostNetwork/hostPID and use PersistentVolumeClaims instead of hostPath.",
+                    )
+                )
+            if re.search(r"(?i)(runAsNonRoot:\s*false|runAsUser:\s*0\b)", raw):
+                failed += 1
+                findings.append(
+                    FindingCreate(
+                        rule_id="K8S-ROOT-001",
+                        title="Kubernetes/Helm workload configured to run as root",
+                        description="Running containers as UID 0 increases impact of container breakouts.",
+                        category=AuditCategory.INFRASTRUCTURE,
+                        severity=Severity.MEDIUM,
+                        confidence=Confidence.CONFIRMED,
+                        status=FindingStatus.CONFIRMED,
+                        file_path=rel,
+                        line_start=idx,
+                        line_end=idx,
+                        engine_name=self.name,
+                        evidence=[EvidenceItem(evidence_type="k8s_yaml", content_redacted=raw.strip(), location=f"{rel}:{idx}")],
+                        suggested_fix="Set runAsNonRoot: true and a non-zero runAsUser.",
+                    )
+                )
+
+        if is_k8s and any(f"kind: {k}" in content for k in ("Deployment", "StatefulSet", "DaemonSet", "Pod")):
+            if "limits:" not in content:
+                failed += 1
+                findings.append(
+                    FindingCreate(
+                        rule_id="K8S-RES-001",
+                        title="Kubernetes workload missing container resource limits",
+                        description="Without CPU/memory limits, a single pod can exhaust node resources.",
+                        category=AuditCategory.INFRASTRUCTURE,
+                        severity=Severity.LOW,
+                        confidence=Confidence.HIGH,
+                        status=FindingStatus.CONFIRMED,
+                        file_path=rel,
+                        engine_name=self.name,
+                        evidence=[EvidenceItem(evidence_type="k8s_yaml", content_redacted="Missing resources.limits", location=rel)],
+                        suggested_fix="Define resources.requests and resources.limits for every container.",
+                    )
+                )
+
         if failed == 0:
             passed += 1
         return findings, passed, failed
