@@ -258,8 +258,8 @@ def run_india_compliance_audit(
         "entity_type": entity_type,
         "razorpay_readiness_checklist": razorpay_checklist if check_razorpay_readiness else None,
         "disclaimer": (
-            "Preliminary automated compliance indicators only — NOT legal advice, certification, "
-            "or a guarantee of Razorpay/payment-gateway activation."
+            "Readiness checklist, not legal advice: preliminary automated compliance indicators only — "
+            "NOT legal advice, certification, or a guarantee of Razorpay/payment-gateway activation."
         ),
     }
     return output, meta

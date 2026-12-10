@@ -189,3 +189,14 @@ async def test_mcp_hygiene_tool_annotations_and_no_stdout(tmp_path: Path, capsys
     await srv.call_tool("audit_project", {"project_path": str(proj), "include_external": False})
     captured = capsys.readouterr()
     assert captured.out == ""
+
+
+@pytest.mark.asyncio
+async def test_india_compliance_wording_readiness_checklist_not_legal_advice(tmp_path: Path) -> None:
+    from mcp_auditor.core.config import AuditorConfig
+    from mcp_auditor.server.app import create_server
+
+    srv = create_server(AuditorConfig(data_dir=tmp_path / "db"))
+    tools = await srv.list_tools()
+    comp_tool = next(t for t in tools if t.name == "audit_website_compliance")
+    assert "readiness checklist, not legal advice" in (comp_tool.description or "").lower()

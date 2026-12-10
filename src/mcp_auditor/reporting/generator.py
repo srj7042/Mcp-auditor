@@ -69,12 +69,22 @@ def _scan_run_to_dict(scan_run: ScanRun) -> dict[str, Any]:
         else None
     )
 
+    has_compliance = scan_run.scan_type == "india_compliance" or any(
+        f["category"] == "compliance" for f in findings_list
+    )
+    compliance_notice = (
+        "Readiness checklist, not legal advice: compliance findings are preliminary indicators only."
+        if has_compliance
+        else None
+    )
+
     return {
         "scan_run_id": scan_run.id,
         "project_name": scan_run.project.name if scan_run.project else "unknown",
         "scan_type": scan_run.scan_type,
         "status": scan_run.status,
         "partial_scan_banner": partial_banner,
+        "compliance_notice": compliance_notice,
         "started_at": scan_run.started_at.isoformat() if scan_run.started_at else None,
         "completed_at": scan_run.completed_at.isoformat() if scan_run.completed_at else None,
         "generated_at": datetime.now(UTC).isoformat(),
@@ -164,6 +174,8 @@ def _to_markdown(data: dict[str, Any]) -> str:
     ]
     if data.get("partial_scan_banner"):
         lines.extend([f"> **WARNING — {data['partial_scan_banner']}**", ""])
+    if data.get("compliance_notice"):
+        lines.extend([f"> **NOTE — {data['compliance_notice']}**", ""])
     lines.extend([
         f"- **Scan Run ID:** `{data['scan_run_id']}`",
         f"- **Scan Type:** `{data['scan_type']}`",
@@ -222,6 +234,11 @@ def _to_html(data: dict[str, Any]) -> str:
         if data.get("partial_scan_banner")
         else ""
     )
+    if data.get("compliance_notice"):
+        banner_html += (
+            f"<div style='padding:0.75rem;border:1px solid #2563eb;background:#eff6ff;color:#1e40af;margin-bottom:1rem;'>"
+            f"{esc(data['compliance_notice'])}</div>"
+        )
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>

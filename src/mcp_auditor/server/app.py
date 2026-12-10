@@ -643,9 +643,9 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
         name="audit_website_compliance",
         annotations=_READONLY_ANN,
         description=(
-            "Run preliminary Indian legal & business website checks (DPDP Act 2023, IT Act 2000, "
-            "E-Commerce Rules 2020, and optional Razorpay readiness checklist) on an authorized URL. "
-            "Missing details produce INPUT_REQUIRED findings and are never fabricated."
+            "Readiness checklist, not legal advice: preliminary Indian legal & business website checks "
+            "(DPDP Act 2023, IT Act 2000, E-Commerce Rules 2020, and optional Razorpay readiness checklist) "
+            "on an authorized URL. Missing details produce INPUT_REQUIRED findings and are never fabricated."
         ),
     )
     async def audit_website_compliance(
