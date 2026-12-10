@@ -57,13 +57,24 @@ def _scan_run_to_dict(scan_run: ScanRun) -> dict[str, Any]:
         }
         for e in scan_run.engines
     ]
-    unavailable = [e["engine_name"] for e in engines_list if e["status"] in ("unavailable", "not_configured")]
+    unavailable = [
+        e["engine_name"]
+        for e in engines_list
+        if e["status"] in ("unavailable", "not_configured", "failed", "timed_out", "skipped")
+    ]
+    partial_banner = (
+        f"PARTIAL SCAN: Unavailable/skipped engines ({', '.join(unavailable)}). "
+        "This result does not represent complete coverage."
+        if (scan_run.status == "partial" or unavailable)
+        else None
+    )
 
     return {
         "scan_run_id": scan_run.id,
         "project_name": scan_run.project.name if scan_run.project else "unknown",
         "scan_type": scan_run.scan_type,
         "status": scan_run.status,
+        "partial_scan_banner": partial_banner,
         "started_at": scan_run.started_at.isoformat() if scan_run.started_at else None,
         "completed_at": scan_run.completed_at.isoformat() if scan_run.completed_at else None,
         "generated_at": datetime.now(UTC).isoformat(),
@@ -150,13 +161,17 @@ def _to_markdown(data: dict[str, Any]) -> str:
     lines = [
         f"# MCP Auditor Report: {data['project_name']}",
         "",
+    ]
+    if data.get("partial_scan_banner"):
+        lines.extend([f"> **WARNING — {data['partial_scan_banner']}**", ""])
+    lines.extend([
         f"- **Scan Run ID:** `{data['scan_run_id']}`",
         f"- **Scan Type:** `{data['scan_type']}`",
         f"- **Status:** `{data['status']}`",
         f"- **Checks Passed:** {data['checks_passed']} | **Failed:** {data['checks_failed']} | **Skipped:** {data['checks_skipped']}",
         "",
         "## Scanner Engines",
-    ]
+    ])
     for e in data["engines"]:
         ver = f" ({e['engine_version']})" if e["engine_version"] else ""
         err = f" — {e['error_message']}" if e["error_message"] else ""
@@ -201,6 +216,12 @@ def _to_html(data: dict[str, Any]) -> str:
             f"</tr>"
         )
     table_body = "\n".join(rows) if rows else "<tr><td colspan='5'>No findings recorded.</td></tr>"
+    banner_html = (
+        f"<div style='padding:0.75rem;border:1px solid #d97706;background:#fef3c7;color:#92400e;margin-bottom:1rem;'>"
+        f"<strong>WARNING:</strong> {esc(data['partial_scan_banner'])}</div>"
+        if data.get("partial_scan_banner")
+        else ""
+    )
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -215,6 +236,7 @@ def _to_html(data: dict[str, Any]) -> str:
 </head>
 <body>
   <h1>MCP Auditor Report: {esc(data['project_name'])}</h1>
+  {banner_html}
   <p><strong>Scan ID:</strong> {esc(data['scan_run_id'])} | <strong>Status:</strong> {esc(data['status'])}</p>
   <p><strong>Passed:</strong> {data['checks_passed']} | <strong>Failed:</strong> {data['checks_failed']} | <strong>Skipped:</strong> {data['checks_skipped']}</p>
   <h2>Findings</h2>

@@ -116,3 +116,35 @@ def test_subprocess_runner_caps_output_and_kills_on_timeout() -> None:
     )
     assert to_res.timed_out is True
     assert to_res.returncode == -1
+
+
+@pytest.mark.asyncio
+async def test_partial_scan_populates_engine_confidence_and_report_banner(tmp_path: Path) -> None:
+    import json
+
+    from mcp_auditor.core.config import AuditorConfig
+    from mcp_auditor.server.app import create_server
+
+    proj = tmp_path / "clean_proj"
+    proj.mkdir()
+    (proj / "ok.py").write_text("x = 1\n", encoding="utf-8")
+
+    srv = create_server(AuditorConfig(data_dir=tmp_path / "db"))
+    scan = json.loads(
+        (await srv.call_tool("audit_project", {"project_path": str(proj), "include_external": True})).content[0].text
+    )
+    scores = scan["scores"]
+    assert len(scores["engines_run"]) >= 3
+    assert "semgrep" in scores["engines_unavailable"] or scores["score_confidence"] in ("low", "medium")
+    if scores["engines_unavailable"]:
+        assert scan["status"] == "partial"
+        assert scores["score_confidence"] in ("low", "medium")
+
+        md = json.loads(
+            (await srv.call_tool("generate_audit_report", {"scan_run_id": scan["scan_run_id"], "report_format": "markdown"})).content[0].text
+        )["content"]
+        html_rep = json.loads(
+            (await srv.call_tool("generate_audit_report", {"scan_run_id": scan["scan_run_id"], "report_format": "html"})).content[0].text
+        )["content"]
+        assert "PARTIAL SCAN" in md
+        assert "PARTIAL SCAN" in html_rep

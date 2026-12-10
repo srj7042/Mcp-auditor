@@ -11,8 +11,8 @@ Scoring rules:
 
 from collections.abc import Iterable
 
-from mcp_auditor.core.enums import AuditCategory, Confidence, FindingStatus, Severity
-from mcp_auditor.core.models import DomainScores, FindingCreate
+from mcp_auditor.core.enums import AuditCategory, Confidence, EngineStatus, FindingStatus, Severity
+from mcp_auditor.core.models import DomainScores, EngineExecutionRecord, FindingCreate
 
 SEVERITY_PENALTY: dict[Severity, float] = {
     Severity.CRITICAL: 30.0,
@@ -50,6 +50,7 @@ CATEGORY_TO_DOMAIN: dict[AuditCategory, str] = {
 def compute_domain_scores(
     findings: Iterable[FindingCreate],
     audited_domains: set[str] | None = None,
+    engines: Iterable[EngineExecutionRecord] | None = None,
 ) -> DomainScores:
     """Compute deterministic domain and combined scores from findings."""
     penalties: dict[str, float] = {}
@@ -93,6 +94,18 @@ def compute_domain_scores(
         if counts[Severity.CRITICAL] > 0 and combined > 49.0:
             combined = 49.0
 
+    engines_list = list(engines or [])
+    engines_run = [e.engine_name for e in engines_list if e.status == EngineStatus.COMPLETED]
+    engines_unavailable = [
+        e.engine_name for e in engines_list if e.status != EngineStatus.COMPLETED
+    ]
+    if not engines_unavailable:
+        score_confidence = "high"
+    elif not engines_run or len(engines_unavailable) > len(engines_run):
+        score_confidence = "low"
+    else:
+        score_confidence = "medium"
+
     return DomainScores(
         mcp_infrastructure=domain_values["mcp_infrastructure"],
         application_code=domain_values["application_code"],
@@ -108,4 +121,7 @@ def compute_domain_scores(
         medium_count=counts[Severity.MEDIUM],
         low_count=counts[Severity.LOW],
         info_count=counts[Severity.INFORMATIONAL],
+        engines_run=engines_run,
+        engines_unavailable=engines_unavailable,
+        score_confidence=score_confidence,
     )

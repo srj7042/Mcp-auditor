@@ -333,7 +333,7 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
                 failed += ext_out.checks_failed
                 skipped += ext_out.checks_skipped
 
-        scores = compute_domain_scores(all_findings, audited_domains=audited_domains)
+        scores = compute_domain_scores(all_findings, audited_domains=audited_domains, engines=engines)
         has_unavailable = any(e.status != EngineStatus.COMPLETED for e in engines)
         scan_status = ScanStatus.PARTIAL if has_unavailable else ScanStatus.COMPLETED
 
@@ -388,7 +388,7 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
             failed += out.checks_failed
             skipped += out.checks_skipped
 
-        scores = compute_domain_scores(all_findings, audited_domains={"application_code"})
+        scores = compute_domain_scores(all_findings, audited_domains={"application_code"}, engines=engines)
         has_unavailable = any(e.status == EngineStatus.UNAVAILABLE for e in engines)
         scan_status = ScanStatus.PARTIAL if has_unavailable else ScanStatus.COMPLETED
         with db.session() as sess:
@@ -534,7 +534,7 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
             failed += zap_out.checks_failed
             skipped += zap_out.checks_skipped
 
-        scores = compute_domain_scores(all_findings, audited_domains={"website_security"})
+        scores = compute_domain_scores(all_findings, audited_domains={"website_security"}, engines=engines)
         has_unavailable = any(e.status != EngineStatus.COMPLETED for e in engines)
         scan_status = ScanStatus.PARTIAL if has_unavailable else ScanStatus.COMPLETED
 

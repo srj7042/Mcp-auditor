@@ -75,6 +75,9 @@ class DomainScores(BaseModel):
     medium_count: int = 0
     low_count: int = 0
     info_count: int = 0
+    engines_run: list[str] = Field(default_factory=list)
+    engines_unavailable: list[str] = Field(default_factory=list)
+    score_confidence: str = "high"
 
 
 class ScanSummary(BaseModel):
