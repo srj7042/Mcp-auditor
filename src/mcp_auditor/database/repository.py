@@ -26,8 +26,15 @@ from mcp_auditor.security.redaction import redact_text
 
 
 def compute_fingerprint(f: FindingCreate) -> str:
-    """Compute a deterministic fingerprint for deduplicating findings across scan runs."""
-    raw = f"{f.rule_id}|{f.file_path or ''}|{f.line_start or 0}|{f.title}"
+    """Compute a deterministic fingerprint from rule_id, normalized path, and redacted snippet.
+
+    Note: Fingerprints changed from v0.1.0 (which used line_start + title) so line shifts
+    don't break deduplication and raw secrets are never hashed.
+    """
+    norm_path = (f.file_path or "").replace("\\", "/").strip()
+    snippet = f.evidence[0].content_redacted if f.evidence else f.title
+    redacted_snippet = redact_text(snippet).strip()
+    raw = f"{f.rule_id}|{norm_path}|{redacted_snippet}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
 
 
