@@ -149,15 +149,18 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
         name="discover_project_targets",
         annotations=_READONLY_ANN,
         description=(
-            "Discover languages, dependency manifests, MCP configuration files, "
-            "infrastructure files, and available external scanners for a local project path."
+            "Discover languages, frameworks, package managers, monorepo structure, dependency manifests, "
+            "MCP configs, API specs, infrastructure files, and available external scanners for a local project."
         ),
     )
-    def discover_project_targets(project_path: str) -> dict[str, Any]:
+    def discover_project_targets(
+        project_path: str,
+        exclude_patterns: list[str] | None = None,
+    ) -> dict[str, Any]:
         root = validate_safe_path(project_path)
         if not root.is_dir():
             raise ValueError(f"Project path '{root}' is not a directory.")
-        info = discover_project(root)
+        info = discover_project(root, exclude_patterns=exclude_patterns)
         external = [
             SemgrepAdapter(),
             GitleaksAdapter(),
@@ -173,6 +176,16 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
             "infra_files": info.infra_files,
             "env_files": info.env_files,
             "source_files_count": info.source_files_count,
+            "package_managers": info.package_managers,
+            "lockfiles": info.lockfiles,
+            "frameworks": info.frameworks,
+            "databases": info.databases,
+            "api_specs": info.api_specs,
+            "test_frameworks": info.test_frameworks,
+            "is_monorepo": info.is_monorepo,
+            "monorepo_packages": info.monorepo_packages,
+            "git_revision": info.git_revision,
+            "binary_files_skipped": info.binary_files_skipped,
             "scanner_availability": {
                 s.name: {"available": s.is_available(), "version": s.get_version()}
                 for s in external
