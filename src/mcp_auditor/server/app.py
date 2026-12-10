@@ -1,10 +1,16 @@
 """MCP Auditor server entrypoint and tool definitions (official Python MCP SDK 2.x)."""
 
+import argparse
+import secrets
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
-from mcp.server.mcpserver import MCPServer
+from mcp.server.elicitation import AcceptedElicitation
+from mcp.server.mcpserver import Context, MCPServer
+from pydantic import BaseModel, Field
 
 from mcp_auditor.audit.accessibility.auditor import run_accessibility_audit
 from mcp_auditor.audit.code_security.builtin_scanner import BuiltinCodeScanner
@@ -48,6 +54,71 @@ from mcp_auditor.scanners.external import (
 from mcp_auditor.scanners.zap_adapter import OwaspZapAdapter
 from mcp_auditor.security.path_guard import validate_safe_path
 from mcp_auditor.security.redaction import redact_text
+from mcp_auditor.security.url_guard import validate_target_url
+
+
+class _FixApprovalElicitation(BaseModel):
+    confirm: bool = Field(description="Set true to approve applying this exact patch.")
+    approver_name: str = Field(default="human", description="Name of the human approver.")
+    notes: str = Field(default="", description="Optional approval notes.")
+
+
+class _UrlAuthElicitation(BaseModel):
+    confirm: bool = Field(description="Confirm you own or are authorized to scan this URL.")
+
+
+def _compute_action_binding(
+    repo: AuditorRepository, action: Any
+) -> tuple[str, str | None, str | None]:
+    patch_hash = sha256_text(action.proposed_patch or "")
+    file_hash: str | None = None
+    resolved_path: str | None = None
+    finding = repo.get_finding(action.finding_id)
+    if finding and action.target_file:
+        scan_run = repo.get_scan_run(finding.scan_run_id)
+        if scan_run and scan_run.project and scan_run.project.root_path:
+            root = validate_safe_path(scan_run.project.root_path)
+            target = validate_safe_path(root / action.target_file, allowed_root=root)
+            if target.is_file():
+                file_hash = sha256_file(target)
+                resolved_path = str(target)
+    return patch_hash, file_hash, resolved_path
+
+
+async def _require_url_human_authorization(
+    url: str,
+    *,
+    authorized: bool,
+    allow_local: bool,
+    cfg: AuditorConfig,
+    ctx: Context[Any, Any] | None,
+) -> None:
+    """Enforce SSRF guard plus out-of-band human allowlist or MCP elicitation."""
+    validate_target_url(url, authorized=authorized, allow_local=allow_local)
+    parsed = urlparse(url.strip())
+    origin = f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
+    if origin in cfg.get_allowed_urls():
+        return
+
+    if ctx is not None:
+        try:
+            res = await ctx.elicit(
+                f"Authorize passive security/compliance scan of '{origin}'? "
+                "Only confirm for targets you own or are authorized to test.",
+                _UrlAuthElicitation,
+            )
+            if isinstance(res, AcceptedElicitation) and res.data.confirm:
+                return
+            raise PermissionError(f"Human declined authorization to scan '{origin}'.")
+        except PermissionError:
+            raise
+        except Exception:  # noqa: S110
+            pass
+
+    raise PermissionError(
+        f"URL '{origin}' is not in the human-configured allowlist and interactive elicitation "
+        f"is unavailable. Run in a terminal: mcp-auditor allow-url {origin}"
+    )
 
 
 def create_server(config: AuditorConfig | None = None) -> MCPServer:
@@ -406,20 +477,22 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
         name="audit_website_headers",
         description=(
             "Run passive HTTP security header, cookie, and CORS checks on an authorized URL. "
-            "Requires authorized=True; localhost/loopback requires allow_local=True."
+            "Requires human authorization via allowlist or MCP elicitation; localhost requires allow_local=True."
         ),
     )
-    def audit_website_headers(
+    async def audit_website_headers(
         url: str,
         authorized: bool = False,
         allow_local: bool = False,
+        ctx: Context[Any, Any] | None = None,
     ) -> dict[str, Any]:
-        return audit_website(
+        return await audit_website(
             url=url,
             authorized=authorized,
             allow_local=allow_local,
             check_exposed_paths=False,
             include_zap=False,
+            ctx=ctx,
         )
 
     @mcp.tool(
@@ -429,13 +502,17 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
             "exposed .env/.git, mixed content, and optional OWASP ZAP). Blocks unauthorized or SSRF targets."
         ),
     )
-    def audit_website(
+    async def audit_website(
         url: str,
         authorized: bool = False,
         allow_local: bool = False,
         check_exposed_paths: bool = True,
         include_zap: bool = True,
+        ctx: Context[Any, Any] | None = None,
     ) -> dict[str, Any]:
+        await _require_url_human_authorization(
+            url, authorized=authorized, allow_local=allow_local, cfg=cfg, ctx=ctx
+        )
         web_out, meta = run_website_security_audit(
             url,
             authorized=authorized,
@@ -494,12 +571,16 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
             "un-gated third-party trackers, and form data-use notices."
         ),
     )
-    def audit_website_privacy(
+    async def audit_website_privacy(
         url: str,
         authorized: bool = False,
         allow_local: bool = False,
         jurisdiction: str = "india_dpdp",
+        ctx: Context[Any, Any] | None = None,
     ) -> dict[str, Any]:
+        await _require_url_human_authorization(
+            url, authorized=authorized, allow_local=allow_local, cfg=cfg, ctx=ctx
+        )
         out = run_privacy_audit(
             url,
             authorized=authorized,
@@ -538,13 +619,17 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
             "Missing details produce INPUT_REQUIRED findings and are never fabricated."
         ),
     )
-    def audit_website_compliance(
+    async def audit_website_compliance(
         url: str,
         authorized: bool = False,
         allow_local: bool = False,
         entity_type: str = "ecommerce",
         check_razorpay_readiness: bool = True,
+        ctx: Context[Any, Any] | None = None,
     ) -> dict[str, Any]:
+        await _require_url_human_authorization(
+            url, authorized=authorized, allow_local=allow_local, cfg=cfg, ctx=ctx
+        )
         out, meta = run_india_compliance_audit(
             url,
             authorized=authorized,
@@ -584,11 +669,15 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
             "(confirm shaming, false urgency, drip pricing, preselected add-ons)."
         ),
     )
-    def audit_dark_patterns(
+    async def audit_dark_patterns(
         url: str,
         authorized: bool = False,
         allow_local: bool = False,
+        ctx: Context[Any, Any] | None = None,
     ) -> dict[str, Any]:
+        await _require_url_human_authorization(
+            url, authorized=authorized, allow_local=allow_local, cfg=cfg, ctx=ctx
+        )
         out = run_dark_pattern_audit(
             url,
             authorized=authorized,
@@ -624,11 +713,15 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
             "Lists issues requiring manual assistive-technology testing."
         ),
     )
-    def audit_accessibility(
+    async def audit_accessibility(
         url: str,
         authorized: bool = False,
         allow_local: bool = False,
+        ctx: Context[Any, Any] | None = None,
     ) -> dict[str, Any]:
+        await _require_url_human_authorization(
+            url, authorized=authorized, allow_local=allow_local, cfg=cfg, ctx=ctx
+        )
         out, meta = run_accessibility_audit(
             url,
             authorized=authorized,
@@ -666,12 +759,16 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
             "render-blocking scripts, and optional Lighthouse CLI."
         ),
     )
-    def audit_performance_seo(
+    async def audit_performance_seo(
         url: str,
         authorized: bool = False,
         allow_local: bool = False,
         include_lighthouse: bool = True,
+        ctx: Context[Any, Any] | None = None,
     ) -> dict[str, Any]:
+        await _require_url_human_authorization(
+            url, authorized=authorized, allow_local=allow_local, cfg=cfg, ctx=ctx
+        )
         out, engines, meta = run_performance_seo_audit(
             url,
             authorized=authorized,
@@ -938,48 +1035,114 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
 
     @mcp.tool(
         name="approve_fix",
-        description="Record explicit user approval or rejection for a remediation action.",
+        description=(
+            "Request out-of-band human approval for a remediation action via MCP elicitation, "
+            "or create a pending approval requiring terminal confirmation (`mcp-auditor approve`)."
+        ),
     )
-    def approve_fix(
+    async def approve_fix(
         action_id: str,
         decision: str = "approved",
         approver: str = "user",
         notes: str | None = None,
+        ctx: Context[Any, Any] | None = None,
     ) -> dict[str, Any]:
         if decision not in ("approved", "rejected"):
             raise ValueError("decision must be 'approved' or 'rejected'.")
+
         with db.session() as sess:
             repo = AuditorRepository(sess)
             action = repo.get_remediation_action(action_id)
             if not action:
                 raise ValueError(f"RemediationAction '{action_id}' not found.")
-            finding = repo.get_finding(action.finding_id)
-            patch_hash = sha256_text(action.proposed_patch or "")
-            file_hash: str | None = None
-            resolved_path: str | None = None
-            if finding and action.target_file:
-                scan_run = repo.get_scan_run(finding.scan_run_id)
-                if scan_run and scan_run.project and scan_run.project.root_path:
-                    root = validate_safe_path(scan_run.project.root_path)
-                    target = validate_safe_path(root / action.target_file, allowed_root=root)
-                    if target.is_file():
-                        file_hash = sha256_file(target)
-                        resolved_path = str(target)
+            patch_hash, file_hash, resolved_path = _compute_action_binding(repo, action)
+            target_display = resolved_path or action.target_file or "unknown"
+            diff_preview = (action.proposed_patch or "(no automatic diff)")[:1200]
+            side_effects = action.side_effects
+
+        if decision == "rejected":
+            with db.session() as sess:
+                repo = AuditorRepository(sess)
+                approval = repo.record_approval(
+                    action_id,
+                    "rejected",
+                    approver=approver,
+                    notes=notes,
+                    patch_sha256=patch_hash,
+                    file_sha256=file_hash,
+                    resolved_path=resolved_path,
+                )
+                return {
+                    "approval_id": approval.id,
+                    "action_id": action_id,
+                    "decision": "rejected",
+                    "approver": approver,
+                }
+
+        # Try interactive MCP elicitation first
+        if ctx is not None:
+            try:
+                elicit_msg = (
+                    f"Approve remediation action {action_id}?\n"
+                    f"Target: {target_display}\n"
+                    f"Side effects: {side_effects}\n\n"
+                    f"Diff:\n{diff_preview}"
+                )
+                res = await ctx.elicit(elicit_msg, _FixApprovalElicitation)
+                if isinstance(res, AcceptedElicitation) and res.data.confirm:
+                    final_decision = "approved"
+                    final_approver = res.data.approver_name or approver
+                    final_notes = res.data.notes or notes
+                else:
+                    final_decision = "rejected"
+                    final_approver = approver
+                    final_notes = "Declined or cancelled during MCP elicitation."
+
+                with db.session() as sess:
+                    repo = AuditorRepository(sess)
+                    approval = repo.record_approval(
+                        action_id,
+                        final_decision,
+                        approver=final_approver,
+                        notes=final_notes,
+                        patch_sha256=patch_hash,
+                        file_sha256=file_hash,
+                        resolved_path=resolved_path,
+                        expires_at=datetime.now(UTC) + timedelta(hours=1),
+                    )
+                    return {
+                        "approval_id": approval.id,
+                        "action_id": action_id,
+                        "decision": final_decision,
+                        "approver": final_approver,
+                    }
+            except Exception:  # noqa: S110
+                pass
+
+        # Fallback: client does not support elicitation -> pending only; human must run CLI
+        pending_code = secrets.token_hex(4).upper()
+        with db.session() as sess:
+            repo = AuditorRepository(sess)
             approval = repo.record_approval(
                 action_id,
-                decision,
+                "pending",
                 approver=approver,
                 notes=notes,
                 patch_sha256=patch_hash,
                 file_sha256=file_hash,
                 resolved_path=resolved_path,
                 expires_at=datetime.now(UTC) + timedelta(hours=1),
+                pending_code=pending_code,
             )
             return {
                 "approval_id": approval.id,
                 "action_id": action_id,
-                "decision": decision,
-                "approver": approver,
+                "decision": "pending",
+                "pending_code": pending_code,
+                "message": (
+                    "Interactive elicitation unavailable. A human must run in a terminal: "
+                    f"mcp-auditor approve {action_id} --code {pending_code}"
+                ),
             }
 
     @mcp.tool(
@@ -1093,10 +1256,84 @@ def _finding_summary(f: Finding) -> dict[str, Any]:
     }
 
 
+def cli_approve_action(
+    cfg: AuditorConfig,
+    action_id: str,
+    *,
+    code: str | None = None,
+    reject: bool = False,
+    approver: str = "cli-human",
+    notes: str | None = None,
+) -> dict[str, Any]:
+    """Out-of-band human CLI approval for a remediation action."""
+    db = DatabaseManager(cfg.resolved_database_url())
+    db.init_db()
+    with db.session() as sess:
+        repo = AuditorRepository(sess)
+        action = repo.get_remediation_action(action_id)
+        if not action:
+            raise ValueError(f"RemediationAction '{action_id}' not found.")
+
+        pending = [a for a in action.approvals if a.decision == "pending"]
+        if pending and pending[-1].pending_code:
+            if not code or code.strip().upper() != pending[-1].pending_code:
+                raise PermissionError("Confirmation code mismatch for pending approval.")
+
+        patch_hash, file_hash, resolved_path = _compute_action_binding(repo, action)
+        decision = "rejected" if reject else "approved"
+        approval = repo.record_approval(
+            action_id,
+            decision,
+            approver=approver,
+            notes=notes,
+            patch_sha256=patch_hash,
+            file_sha256=file_hash,
+            resolved_path=resolved_path,
+            expires_at=datetime.now(UTC) + timedelta(hours=1),
+        )
+        return {
+            "approval_id": approval.id,
+            "action_id": action_id,
+            "decision": decision,
+            "approver": approver,
+        }
+
+
 def main() -> None:
-    """Run MCP Auditor over stdio transport."""
-    server = create_server()
-    server.run(transport="stdio")
+    """Run MCP Auditor over stdio or handle human CLI approval/allowlist commands."""
+    if len(sys.argv) <= 1:
+        server = create_server()
+        server.run(transport="stdio")
+        return
+
+    parser = argparse.ArgumentParser(prog="mcp-auditor")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_app = sub.add_parser("approve", help="Approve or reject a pending remediation action.")
+    p_app.add_argument("action_id")
+    p_app.add_argument("--code", default=None)
+    p_app.add_argument("--reject", action="store_true")
+    p_app.add_argument("--approver", default="cli-human")
+    p_app.add_argument("--notes", default=None)
+
+    p_url = sub.add_parser("allow-url", help="Add a URL origin to the human-authorized allowlist.")
+    p_url.add_argument("url")
+
+    args = parser.parse_args()
+    cfg = AuditorConfig()
+    if args.cmd == "approve":
+        res = cli_approve_action(
+            cfg,
+            args.action_id,
+            code=args.code,
+            reject=args.reject,
+            approver=args.approver,
+            notes=args.notes,
+        )
+        sys.stderr.write(f"Recorded {res['decision']} for {res['action_id']} (approval_id={res['approval_id']})\n")
+    elif args.cmd == "allow-url":
+        origin = cfg.add_allowed_url(args.url)
+        sys.stderr.write(f"Added authorized URL origin: {origin}\n")
 
 
 if __name__ == "__main__":

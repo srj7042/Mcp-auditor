@@ -51,8 +51,8 @@ async def test_audit_website_local_server_and_auth_guards(tmp_path: Path) -> Non
     thread.start()
 
     try:
-        server = create_server(AuditorConfig(data_dir=tmp_path / "db"))
         url = f"http://127.0.0.1:{port}/"
+        server = create_server(AuditorConfig(data_dir=tmp_path / "db", allowed_urls=[url]))
 
         # 1. Unauthorized must fail
         with pytest.raises(Exception) as exc_auth:

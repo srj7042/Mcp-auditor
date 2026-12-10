@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from mcp_auditor.core.config import AuditorConfig
-from mcp_auditor.server.app import create_server
+from mcp_auditor.server.app import cli_approve_action, create_server
 
 
 def _extract_json(result: Any) -> dict[str, Any]:
@@ -97,8 +97,12 @@ async def test_mcp_server_tool_discovery_and_e2e_audit_remediation(tmp_path: Pat
     with pytest.raises(Exception, match="approved"):
         await server.call_tool("apply_approved_fix", {"action_id": action_id})
 
-    # 6. Approve, apply, verify, and rollback
-    await server.call_tool("approve_fix", {"action_id": action_id, "decision": "approved", "approver": "tester"})
+    # 6. Agent-only approve_fix falls back to pending; human runs CLI approve, then apply/verify/rollback
+    pending_res = _extract_json(
+        await server.call_tool("approve_fix", {"action_id": action_id, "decision": "approved", "approver": "tester"})
+    )
+    assert pending_res["decision"] == "pending"
+    cli_approve_action(cfg, action_id, code=pending_res["pending_code"], approver="tester")
     apply_res = _extract_json(await server.call_tool("apply_approved_fix", {"action_id": action_id}))
     assert apply_res["status"] == "applied"
     assert "yaml.safe_load(data)" in target_py.read_text(encoding="utf-8")

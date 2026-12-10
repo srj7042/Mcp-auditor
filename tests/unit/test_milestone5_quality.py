@@ -54,8 +54,8 @@ async def test_milestone5_accessibility_perf_seo_and_prod_readiness(tmp_path: Pa
     thread.start()
 
     try:
-        server = create_server(AuditorConfig(data_dir=tmp_path / "db"))
         url = f"http://127.0.0.1:{port}/"
+        server = create_server(AuditorConfig(data_dir=tmp_path / "db", allowed_urls=[url]))
 
         # 1. Accessibility
         a11y_res = _extract_json(

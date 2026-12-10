@@ -76,8 +76,8 @@ async def test_milestone4_privacy_india_compliance_and_dark_patterns(tmp_path: P
     thread.start()
 
     try:
-        server = create_server(AuditorConfig(data_dir=tmp_path / "db"))
         url = f"http://127.0.0.1:{port}/"
+        server = create_server(AuditorConfig(data_dir=tmp_path / "db", allowed_urls=[url]))
 
         # 1. Privacy audit
         priv_res = _extract_json(
