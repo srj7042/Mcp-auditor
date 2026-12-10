@@ -96,3 +96,23 @@ def test_discovery_walk_skips_symlinks_and_outside_targets(tmp_path: Path) -> No
 
     found = iter_project_files(proj)
     assert [f.name for f in found] == ["main.py"]
+
+
+def test_subprocess_runner_caps_output_and_kills_on_timeout() -> None:
+    import sys
+
+    from mcp_auditor.security.subprocess_runner import run_safe_subprocess
+
+    out_res = run_safe_subprocess(
+        [sys.executable, "-c", "print('X' * 5000)"],
+        max_output_bytes=200,
+    )
+    assert out_res.returncode == 0
+    assert len(out_res.stdout) <= 200
+
+    to_res = run_safe_subprocess(
+        [sys.executable, "-c", "import time; time.sleep(5)"],
+        timeout_seconds=1,
+    )
+    assert to_res.timed_out is True
+    assert to_res.returncode == -1

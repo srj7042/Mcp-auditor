@@ -2,6 +2,7 @@
 
 import os
 import shutil
+import signal
 import subprocess
 import time
 from dataclasses import dataclass
@@ -27,15 +28,22 @@ def find_binary(name: str) -> str | None:
     return shutil.which(name)
 
 
+def _kill_process_group(pid: int) -> None:
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
 def run_safe_subprocess(
     argv: list[str],
     *,
     cwd: Path | None = None,
     timeout_seconds: int = 120,
-    max_output_bytes: int = 10 * 1024 * 1024,
+    max_output_bytes: int = 5 * 1024 * 1024,
     extra_env: dict[str, str] | None = None,
 ) -> SubprocessResult:
-    """Execute a command with shell=False, stripped env, timeout, and redacted output."""
+    """Execute a command with shell=False, stripped env, process-group timeout kill, and capped/redacted output."""
     if not argv:
         raise ValueError("argv must not be empty")
 
@@ -44,20 +52,20 @@ def run_safe_subprocess(
         env.update(extra_env)
 
     start = time.monotonic()
+    proc = subprocess.Popen(  # noqa: S603
+        argv,
+        cwd=str(cwd) if cwd else None,
+        env=env,
+        shell=False,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    )
     try:
-        proc = subprocess.run(  # noqa: S603
-            argv,
-            cwd=str(cwd) if cwd else None,
-            env=env,
-            shell=False,
-            capture_output=True,
-            text=True,
-            timeout=timeout_seconds,
-            errors="replace",
-        )
+        raw_out, raw_err = proc.communicate(timeout=timeout_seconds)
         duration_ms = int((time.monotonic() - start) * 1000)
-        stdout = redact_text(proc.stdout[:max_output_bytes])
-        stderr = redact_text(proc.stderr[:max_output_bytes])
+        stdout = redact_text(raw_out[:max_output_bytes].decode("utf-8", errors="replace"))
+        stderr = redact_text(raw_err[:max_output_bytes].decode("utf-8", errors="replace"))
         return SubprocessResult(
             returncode=proc.returncode,
             stdout=stdout,
@@ -65,14 +73,17 @@ def run_safe_subprocess(
             duration_ms=duration_ms,
             timed_out=False,
         )
-    except subprocess.TimeoutExpired as exc:
+    except subprocess.TimeoutExpired:
+        _kill_process_group(proc.pid)
+        try:
+            raw_out, raw_err = proc.communicate(timeout=5)
+        except Exception:
+            raw_out, raw_err = b"", b""
         duration_ms = int((time.monotonic() - start) * 1000)
-        out = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
-        err = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
         return SubprocessResult(
             returncode=-1,
-            stdout=redact_text(out[:max_output_bytes]),
-            stderr=redact_text(err[:max_output_bytes]),
+            stdout=redact_text(raw_out[:max_output_bytes].decode("utf-8", errors="replace")),
+            stderr=redact_text(raw_err[:max_output_bytes].decode("utf-8", errors="replace")),
             duration_ms=duration_ms,
             timed_out=True,
         )
