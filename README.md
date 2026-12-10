@@ -39,18 +39,31 @@ uv tool install --editable .
 
 Add this to your MCP client config (Antigravity `~/.gemini/antigravity/mcp_config.json`, Claude Code `~/.claude.json`, Cursor `.cursor/mcp.json`, or VS Code):
 
+**Option A — Run directly from GitHub via `uvx` (no manual clone needed, works on any machine):**
 ```json
 {
   "mcpServers": {
     "mcp-auditor": {
-      "command": "/Users/surajjaiswal/.local/bin/mcp-auditor",
-      "args": []
+      "command": "uvx",
+      "args": ["--from", "git+https://github.com/srj7042/Mcp-auditor.git", "mcp-auditor"]
     }
   }
 }
 ```
 
-*(Or point `"command"` to `"/path/to/MCP Auditor/.venv/bin/mcp-auditor"` if not installed globally.)*
+**Option B — From a local clone or `uv tool install`:**
+```json
+{
+  "mcpServers": {
+    "mcp-auditor": {
+      "command": "uv",
+      "args": ["run", "--directory", "/path/to/Mcp-auditor", "mcp-auditor"]
+    }
+  }
+}
+```
+
+*(If you ran `uv tool install --editable .` and `~/.local/bin` is in your `PATH`, you can simply set `"command": "mcp-auditor"` with `"args": []`.)*
 
 ---
 
