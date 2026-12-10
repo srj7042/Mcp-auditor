@@ -11,7 +11,6 @@ import pytest
 from mcp_auditor.core.config import AuditorConfig
 from mcp_auditor.database.base import DatabaseManager
 from mcp_auditor.database.repository import AuditorRepository
-from mcp_auditor.remediation.engine import sha256_text
 from mcp_auditor.server.app import cli_allow_url, cli_approve_action, create_server
 
 
@@ -112,10 +111,43 @@ async def test_cli_challenge_rejects_bare_y_and_mcp_tools_cannot_self_approve_or
     with pytest.raises(PermissionError, match="Origin confirmation mismatch"):
         cli_allow_url(cfg, "https://example.com", tty_prompt_fn=lambda _p: "y")
 
-    # Exact patch hash prefix succeeds; exact origin echo succeeds
-    patch_prefix = sha256_text(action["proposed_patch"])[:8]
-    res = cli_approve_action(cfg, action_id, tty_prompt_fn=lambda _p: patch_prefix)
+    # Exact random terminal challenge succeeds; exact origin echo succeeds; check 0700/0600 permissions
+    res = cli_approve_action(
+        cfg,
+        action_id,
+        tty_prompt_fn=lambda prompt: prompt.split("(")[1].split(")")[0],
+    )
     assert res["decision"] == "approved"
 
     added = cli_allow_url(cfg, "https://example.com/path", tty_prompt_fn=lambda _p: "https://example.com")
     assert added == "https://example.com"
+
+    assert (cfg.data_dir.stat().st_mode & 0o777) == 0o700
+    assert ((cfg.data_dir / "mcp_auditor.db").stat().st_mode & 0o777) == 0o600
+    assert ((cfg.data_dir / "allowed_urls.json").stat().st_mode & 0o777) == 0o600
+
+
+def test_old_sqlite_db_migrates_new_columns_without_data_loss(tmp_path: Path) -> None:
+    import sqlite3
+
+    old_db = tmp_path / "legacy.db"
+    conn = sqlite3.connect(old_db)
+    conn.execute("CREATE TABLE projects (id VARCHAR(36) PRIMARY KEY, name VARCHAR(255) NOT NULL, root_path TEXT, project_type VARCHAR(64), created_at DATETIME, updated_at DATETIME)")
+    conn.execute("CREATE TABLE remediation_actions (id VARCHAR(36) PRIMARY KEY, plan_id VARCHAR(36), finding_id VARCHAR(36), safety_level VARCHAR(32), root_cause TEXT, suggested_fix TEXT, target_file TEXT, proposed_patch TEXT, side_effects TEXT, tests_required JSON, verification_procedure TEXT, status VARCHAR(32), backup_path TEXT)")
+    conn.execute("CREATE TABLE fix_approvals (id VARCHAR(36) PRIMARY KEY, action_id VARCHAR(36), decision VARCHAR(32), approver VARCHAR(128), notes TEXT, decided_at DATETIME)")
+    conn.execute("INSERT INTO fix_approvals (id, action_id, decision, approver) VALUES ('old-1', 'act-1', 'approved', 'legacy')")
+    conn.commit()
+    conn.close()
+
+    db = DatabaseManager(f"sqlite:///{old_db}")
+    db.init_db()
+
+    with db.engine.connect() as c:
+        fa_cols = {r[1] for r in c.exec_driver_sql("PRAGMA table_info(fix_approvals)").fetchall()}
+        ra_cols = {r[1] for r in c.exec_driver_sql("PRAGMA table_info(remediation_actions)").fetchall()}
+        row = c.exec_driver_sql("SELECT id, approver FROM fix_approvals WHERE id = 'old-1'").fetchone()
+
+    assert {"patch_sha256", "file_sha256", "resolved_path", "expires_at", "consumed_at", "pending_code"}.issubset(fa_cols)
+    assert {"patched_file_sha256", "backup_sha256"}.issubset(ra_cols)
+    assert row == ("old-1", "legacy")
+    assert (old_db.stat().st_mode & 0o777) == 0o600

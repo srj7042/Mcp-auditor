@@ -30,22 +30,28 @@ class AuditorConfig(BaseModel):
         if self.database_url:
             return self.database_url
         self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.data_dir.chmod(0o700)
         db_path = (self.data_dir / "mcp_auditor.db").resolve()
         return f"sqlite:///{db_path}"
 
     def backups_dir(self) -> Path:
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.data_dir.chmod(0o700)
         path = self.data_dir / "backups"
         path.mkdir(parents=True, exist_ok=True)
         path.chmod(0o700)
         return path
 
     def reports_dir(self) -> Path:
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.data_dir.chmod(0o700)
         path = self.data_dir / "reports"
         path.mkdir(parents=True, exist_ok=True)
         return path
 
     def allowlist_file(self) -> Path:
         self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.data_dir.chmod(0o700)
         return self.data_dir / "allowed_urls.json"
 
     def get_allowed_urls(self) -> set[str]:
@@ -65,6 +71,7 @@ class AuditorConfig(BaseModel):
         current = sorted(self.get_allowed_urls() | {origin})
         al_file = self.allowlist_file()
         al_file.write_text(json.dumps(current, indent=2), encoding="utf-8")
+        al_file.chmod(0o600)
         return origin
 
 

@@ -2,7 +2,7 @@
 
 AI-Powered MCP Security, Application Auditing, Website Compliance & Automated Remediation Platform (Apache-2.0).
 
-## Implemented Capabilities
+## Implemented Capabilities (26 MCP Tools)
 
 - **MCP Infrastructure Auditing**:
   - `audit_mcp_config`: Parses `.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`, `claude_desktop_config.json`, etc., flagging shell execution (`bash`/`sh`), unpinned `npx -y`/`uvx` packages, hardcoded secrets in `env`, and unencrypted remote `http://` transports.
@@ -107,5 +107,6 @@ Saved reports and SQLite history are stored in `~/.mcp-auditor/`.
 ## Threat Model
 
 - **The AI agent is untrusted**: Scanned repositories, web pages, and MCP tool descriptions can contain prompt injections attempting to trick the agent into approving fixes or scanning internal URLs.
-- **The human terminal is the trust boundary**: When an MCP client does not support interactive elicitation, `approve_fix` only creates a `pending` record and `audit_website*` refuses un-allowlisted origins. The human must explicitly run `mcp-auditor approve <action_id>` or `mcp-auditor allow-url <origin>` in a real interactive TTY (`/dev/tty`) and complete the patch-hash or origin-echo challenge.
-- **Shell-access caveat**: If the AI agent runs under the same OS user with unrestricted shell access, a determined agent could still modify files under `~/.mcp-auditor/` directly. For high-risk environments, run `mcp-auditor` under a separate OS user or an isolated container/sandbox.
+- **The human terminal is the trust boundary**: When an MCP client does not support interactive elicitation, `approve_fix` only creates a `pending` record and `audit_website*` refuses un-allowlisted origins. The human must explicitly run `mcp-auditor approve <action_id>` or `mcp-auditor allow-url <origin>` in a real interactive TTY (`/dev/tty`) and complete the one-time random terminal challenge or origin-echo check.
+- **Shell-access caveat**: The TTY check blocks piped input (`yes |`) and non-TTY scripts, **not** a determined agent with shell access that spawns a PTY (`script`/`pty`) or directly edits `~/.mcp-auditor/` files under the same OS user. For high-risk environments, run `mcp-auditor` under a separate OS user or an isolated container/sandbox.
+- **Fingerprints**: Finding fingerprints are computed from `rule_id | normalized_relative_path | redacted_snippet` (never raw secrets). Fingerprints from pre-hardening builds (which used `line_start + title`) will differ when comparing against older scan runs.

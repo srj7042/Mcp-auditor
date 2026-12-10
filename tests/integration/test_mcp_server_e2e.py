@@ -97,16 +97,18 @@ async def test_mcp_server_tool_discovery_and_e2e_audit_remediation(tmp_path: Pat
     with pytest.raises(Exception, match="approved"):
         await server.call_tool("apply_approved_fix", {"action_id": action_id})
 
-    # 6. Agent-only approve_fix falls back to pending (no pending_code); human runs CLI approve with patch hash challenge
+    # 6. Agent-only approve_fix falls back to pending (no pending_code); human runs CLI approve with random terminal challenge
     pending_res = _extract_json(
         await server.call_tool("approve_fix", {"action_id": action_id, "decision": "approved", "approver": "tester"})
     )
     assert pending_res["decision"] == "pending"
     assert "pending_code" not in pending_res
-    from mcp_auditor.remediation.engine import sha256_text
-
-    patch_prefix = sha256_text(yaml_actions[0]["proposed_patch"])[:8]
-    cli_approve_action(cfg, action_id, approver="tester", tty_prompt_fn=lambda _p: patch_prefix)
+    cli_approve_action(
+        cfg,
+        action_id,
+        approver="tester",
+        tty_prompt_fn=lambda prompt: prompt.split("(")[1].split(")")[0],
+    )
     apply_res = _extract_json(await server.call_tool("apply_approved_fix", {"action_id": action_id}))
     assert apply_res["status"] == "applied"
     assert "yaml.safe_load(data)" in target_py.read_text(encoding="utf-8")

@@ -2,6 +2,7 @@
 
 import argparse
 import logging
+import secrets
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -1341,7 +1342,7 @@ def cli_approve_action(
             raise ValueError(f"RemediationAction '{action_id}' not found.")
 
         patch_hash, file_hash, resolved_path = _compute_action_binding(repo, action)
-        challenge = patch_hash[:8]
+        challenge = secrets.token_hex(4).upper()
 
         if not reject:
             sys.stderr.write(
@@ -1355,8 +1356,8 @@ def cli_approve_action(
             )
             sys.stderr.flush()
             prompt_fn = tty_prompt_fn or _require_interactive_tty_prompt
-            typed = prompt_fn(f"Type the first 8 chars of the patch hash ({challenge}) to approve: ")
-            if typed != challenge:
+            typed = prompt_fn(f"Type the one-time terminal code ({challenge}) to approve: ")
+            if typed.strip().upper() != challenge:
                 raise PermissionError("Confirmation challenge mismatch; approval aborted.")
 
         decision = "rejected" if reject else "approved"

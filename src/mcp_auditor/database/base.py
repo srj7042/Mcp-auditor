@@ -52,6 +52,12 @@ class DatabaseManager:
         Base.metadata.create_all(self.engine)
         if self.database_url.startswith("sqlite"):
             self._migrate_sqlite_columns()
+            if self.database_url.startswith("sqlite:///"):
+                from pathlib import Path
+
+                db_file = Path(self.database_url.removeprefix("sqlite:///"))
+                if db_file.is_file():
+                    db_file.chmod(0o600)
 
     def _migrate_sqlite_columns(self) -> None:
         """Add new columns to existing SQLite tables without losing data."""
