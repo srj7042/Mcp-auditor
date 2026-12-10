@@ -2,7 +2,6 @@
 
 import argparse
 import logging
-import secrets
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -1160,7 +1159,6 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
                 pass
 
         # Fallback: client does not support elicitation -> pending only; human must run CLI
-        pending_code = secrets.token_hex(4).upper()
         with db.session() as sess:
             repo = AuditorRepository(sess)
             approval = repo.record_approval(
@@ -1172,16 +1170,15 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
                 file_sha256=file_hash,
                 resolved_path=resolved_path,
                 expires_at=datetime.now(UTC) + timedelta(hours=1),
-                pending_code=pending_code,
+                pending_code=None,
             )
             return {
                 "approval_id": approval.id,
                 "action_id": action_id,
                 "decision": "pending",
-                "pending_code": pending_code,
                 "message": (
-                    "Interactive elicitation unavailable. A human must run in a terminal: "
-                    f"mcp-auditor approve {action_id} --code {pending_code}"
+                    "Interactive elicitation unavailable. A human must run in their own terminal: "
+                    f"mcp-auditor approve {action_id}"
                 ),
             }
 
@@ -1310,16 +1307,31 @@ def _finding_summary(f: Finding) -> dict[str, Any]:
     }
 
 
+def _require_interactive_tty_prompt(prompt: str) -> str:
+    """Require a real interactive TTY and read confirmation from /dev/tty (never stdin)."""
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        raise PermissionError(
+            "Refusing non-interactive execution: an interactive TTY (stdin and stdout) is required."
+        )
+    try:
+        with open("/dev/tty", encoding="utf-8") as tty_in:
+            sys.stderr.write(prompt)
+            sys.stderr.flush()
+            return tty_in.readline().strip()
+    except OSError as exc:
+        raise PermissionError(f"Unable to open /dev/tty for human confirmation: {exc}") from exc
+
+
 def cli_approve_action(
     cfg: AuditorConfig,
     action_id: str,
     *,
-    code: str | None = None,
     reject: bool = False,
     approver: str = "cli-human",
     notes: str | None = None,
+    tty_prompt_fn: Any = None,
 ) -> dict[str, Any]:
-    """Out-of-band human CLI approval for a remediation action."""
+    """Out-of-band human CLI approval requiring real TTY and patch-hash challenge."""
     db = DatabaseManager(cfg.resolved_database_url())
     db.init_db()
     with db.session() as sess:
@@ -1328,12 +1340,25 @@ def cli_approve_action(
         if not action:
             raise ValueError(f"RemediationAction '{action_id}' not found.")
 
-        pending = [a for a in action.approvals if a.decision == "pending"]
-        if pending and pending[-1].pending_code:
-            if not code or code.strip().upper() != pending[-1].pending_code:
-                raise PermissionError("Confirmation code mismatch for pending approval.")
-
         patch_hash, file_hash, resolved_path = _compute_action_binding(repo, action)
+        challenge = patch_hash[:8]
+
+        if not reject:
+            sys.stderr.write(
+                f"\n=== MCP Auditor Remediation Approval ===\n"
+                f"Action ID   : {action_id}\n"
+                f"Target File : {resolved_path or action.target_file}\n"
+                f"Side Effects: {action.side_effects}\n"
+                f"Patch SHA256: {patch_hash}\n"
+                f"--- Diff ---\n{action.proposed_patch or '(none)'}\n"
+                f"------------\n"
+            )
+            sys.stderr.flush()
+            prompt_fn = tty_prompt_fn or _require_interactive_tty_prompt
+            typed = prompt_fn(f"Type the first 8 chars of the patch hash ({challenge}) to approve: ")
+            if typed != challenge:
+                raise PermissionError("Confirmation challenge mismatch; approval aborted.")
+
         decision = "rejected" if reject else "approved"
         approval = repo.record_approval(
             action_id,
@@ -1353,6 +1378,28 @@ def cli_approve_action(
         }
 
 
+def cli_allow_url(
+    cfg: AuditorConfig,
+    url: str,
+    *,
+    tty_prompt_fn: Any = None,
+) -> str:
+    """Out-of-band human CLI allowlist registration requiring real TTY and origin echo."""
+    from mcp_auditor.core.config import _normalize_origin
+
+    origin = _normalize_origin(url)
+    sys.stderr.write(
+        f"\n=== MCP Auditor URL Allowlist ===\n"
+        f"Origin: {origin}\n"
+    )
+    sys.stderr.flush()
+    prompt_fn = tty_prompt_fn or _require_interactive_tty_prompt
+    typed = prompt_fn(f"Type the exact origin ({origin}) to authorize passive scanning: ")
+    if typed != origin:
+        raise PermissionError("Origin confirmation mismatch; allowlist unchanged.")
+    return cfg.add_allowed_url(origin)
+
+
 def main() -> None:
     """Run MCP Auditor over stdio or handle human CLI approval/allowlist commands."""
     if len(sys.argv) <= 1:
@@ -1365,7 +1412,6 @@ def main() -> None:
 
     p_app = sub.add_parser("approve", help="Approve or reject a pending remediation action.")
     p_app.add_argument("action_id")
-    p_app.add_argument("--code", default=None)
     p_app.add_argument("--reject", action="store_true")
     p_app.add_argument("--approver", default="cli-human")
     p_app.add_argument("--notes", default=None)
@@ -1375,19 +1421,22 @@ def main() -> None:
 
     args = parser.parse_args()
     cfg = AuditorConfig()
-    if args.cmd == "approve":
-        res = cli_approve_action(
-            cfg,
-            args.action_id,
-            code=args.code,
-            reject=args.reject,
-            approver=args.approver,
-            notes=args.notes,
-        )
-        sys.stderr.write(f"Recorded {res['decision']} for {res['action_id']} (approval_id={res['approval_id']})\n")
-    elif args.cmd == "allow-url":
-        origin = cfg.add_allowed_url(args.url)
-        sys.stderr.write(f"Added authorized URL origin: {origin}\n")
+    try:
+        if args.cmd == "approve":
+            res = cli_approve_action(
+                cfg,
+                args.action_id,
+                reject=args.reject,
+                approver=args.approver,
+                notes=args.notes,
+            )
+            sys.stderr.write(f"Recorded {res['decision']} for {res['action_id']} (approval_id={res['approval_id']})\n")
+        elif args.cmd == "allow-url":
+            origin = cli_allow_url(cfg, args.url)
+            sys.stderr.write(f"Added authorized URL origin: {origin}\n")
+    except (PermissionError, ValueError) as exc:
+        sys.stderr.write(f"Error: {exc}\n")
+        sys.exit(1)
 
 
 if __name__ == "__main__":

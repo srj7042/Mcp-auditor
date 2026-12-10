@@ -101,3 +101,11 @@ Saved reports and SQLite history are stored in `~/.mcp-auditor/`.
 4. **Apply**: `apply_approved_fix` with `{"action_id": "<action_id>"}` *(creates a backup in `~/.mcp-auditor/backups/` first)*
 5. **Verify**: `verify_fix` with `{"action_id": "<action_id>"}` *(re-scans to confirm resolution)*
 6. **Rollback (if needed)**: `rollback_fix` with `{"action_id": "<action_id>"}`
+
+---
+
+## Threat Model
+
+- **The AI agent is untrusted**: Scanned repositories, web pages, and MCP tool descriptions can contain prompt injections attempting to trick the agent into approving fixes or scanning internal URLs.
+- **The human terminal is the trust boundary**: When an MCP client does not support interactive elicitation, `approve_fix` only creates a `pending` record and `audit_website*` refuses un-allowlisted origins. The human must explicitly run `mcp-auditor approve <action_id>` or `mcp-auditor allow-url <origin>` in a real interactive TTY (`/dev/tty`) and complete the patch-hash or origin-echo challenge.
+- **Shell-access caveat**: If the AI agent runs under the same OS user with unrestricted shell access, a determined agent could still modify files under `~/.mcp-auditor/` directly. For high-risk environments, run `mcp-auditor` under a separate OS user or an isolated container/sandbox.

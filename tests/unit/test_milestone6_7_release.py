@@ -47,12 +47,16 @@ async def test_remediation_docker_and_compare_audit_runs(tmp_path: Path) -> None
     preview = _extract_json(await server.call_tool("preview_fix", {"action_id": action_id}))
     assert "+USER nobody" in preview["proposed_patch"]
 
-    # 3. Out-of-band human CLI approve, apply, verify
+    # 3. Out-of-band human CLI approve with patch-hash challenge, apply, verify
     pending = _extract_json(
         await server.call_tool("approve_fix", {"action_id": action_id, "decision": "approved", "approver": "lead"})
     )
     assert pending["decision"] == "pending"
-    cli_approve_action(cfg, action_id, code=pending["pending_code"], approver="lead")
+    assert "pending_code" not in pending
+    from mcp_auditor.remediation.engine import sha256_text
+
+    patch_prefix = sha256_text(preview["proposed_patch"])[:8]
+    cli_approve_action(cfg, action_id, approver="lead", tty_prompt_fn=lambda _p: patch_prefix)
     await server.call_tool("apply_approved_fix", {"action_id": action_id})
     ver = _extract_json(await server.call_tool("verify_fix", {"action_id": action_id}))
     assert ver["status"] == "verified"
