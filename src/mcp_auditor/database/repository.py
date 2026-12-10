@@ -24,6 +24,7 @@ from mcp_auditor.database.models import (
     ScanExclusion,
     ScannerEngine,
     ScanRun,
+    TestExecutionApproval,
     VerificationRun,
 )
 from mcp_auditor.security.redaction import redact_text
@@ -285,6 +286,48 @@ class AuditorRepository:
         self.log_history("remediation_action", action_id, f"approval_{decision}", {"approver": approver})
         self.session.flush()
         return approval
+
+    def record_test_approval(
+        self,
+        action_id: str,
+        decision: str,
+        *,
+        approver: str,
+        command_json: list[str],
+        command_sha256: str,
+        resolved_root: str,
+        expires_at: datetime | None = None,
+    ) -> TestExecutionApproval:
+        approval = TestExecutionApproval(
+            action_id=action_id,
+            decision=decision,
+            approver=approver,
+            command_json=command_json,
+            command_sha256=command_sha256,
+            resolved_root=resolved_root,
+            expires_at=expires_at,
+        )
+        self.session.add(approval)
+        self.log_history(
+            "remediation_action",
+            action_id,
+            f"test_approval_{decision}",
+            {"approver": approver, "command_sha256": command_sha256},
+        )
+        self.session.flush()
+        return approval
+
+    def get_latest_test_approval(self, action_id: str) -> TestExecutionApproval | None:
+        stmt = (
+            select(TestExecutionApproval)
+            .where(
+                TestExecutionApproval.action_id == action_id,
+                TestExecutionApproval.decision == "approved",
+            )
+            .order_by(TestExecutionApproval.decided_at.desc())
+            .limit(1)
+        )
+        return self.session.scalar(stmt)
 
     def record_verification(
         self,

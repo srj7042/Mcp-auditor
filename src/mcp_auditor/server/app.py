@@ -1,6 +1,8 @@
 """MCP Auditor server entrypoint and tool definitions (official Python MCP SDK 2.x)."""
 
 import argparse
+import getpass
+import json
 import logging
 import secrets
 import sys
@@ -79,6 +81,31 @@ class _FixApprovalElicitation(BaseModel):
 
 class _UrlAuthElicitation(BaseModel):
     confirm: bool = Field(description="Confirm you own or are authorized to scan this URL.")
+
+
+class _TestExecElicitation(BaseModel):
+    confirm: bool = Field(
+        description="Confirm executing the detected repository test command with your OS permissions."
+    )
+    notes: str = Field(default="", description="Optional notes.")
+
+
+def _detect_test_command(root: Path) -> list[str] | None:
+    """Build a deterministic test argv list from a fixed allowlist of detected runners."""
+    from mcp_auditor.security.subprocess_runner import find_binary
+
+    info = discover_project(root)
+    if "python" in info.languages and find_binary("pytest"):
+        return ["pytest", "-q"]
+    if "go" in info.languages and find_binary("go"):
+        return ["go", "test", "./..."]
+    if "rust" in info.languages and find_binary("cargo"):
+        return ["cargo", "test"]
+    return None
+
+
+def _command_sha256(cmd: list[str]) -> str:
+    return sha256_text(json.dumps(cmd, separators=(",", ":")))
 
 
 def _compute_action_binding(
@@ -1193,7 +1220,7 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
                 approval = repo.record_approval(
                     action_id,
                     "rejected",
-                    approver=approver,
+                    approver="mcp-client-rejected",
                     notes=notes,
                     patch_sha256=patch_hash,
                     file_sha256=file_hash,
@@ -1203,7 +1230,7 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
                     "approval_id": approval.id,
                     "action_id": action_id,
                     "decision": "rejected",
-                    "approver": approver,
+                    "approver": "mcp-client-rejected",
                 }
 
         # Try interactive MCP elicitation first
@@ -1218,11 +1245,9 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
                 res = await ctx.elicit(elicit_msg, _FixApprovalElicitation)
                 if isinstance(res, AcceptedElicitation) and res.data.confirm:
                     final_decision = "approved"
-                    final_approver = res.data.approver_name or approver
                     final_notes = res.data.notes or notes
                 else:
                     final_decision = "rejected"
-                    final_approver = approver
                     final_notes = "Declined or cancelled during MCP elicitation."
 
                 with db.session() as sess:
@@ -1230,7 +1255,7 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
                     approval = repo.record_approval(
                         action_id,
                         final_decision,
-                        approver=final_approver,
+                        approver="mcp-elicitation",
                         notes=final_notes,
                         patch_sha256=patch_hash,
                         file_sha256=file_hash,
@@ -1241,7 +1266,7 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
                         "approval_id": approval.id,
                         "action_id": action_id,
                         "decision": final_decision,
-                        "approver": final_approver,
+                        "approver": "mcp-elicitation",
                     }
             except Exception:  # noqa: S110
                 pass
@@ -1252,7 +1277,7 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
             approval = repo.record_approval(
                 action_id,
                 "pending",
-                approver=approver,
+                approver="pending",
                 notes=notes,
                 patch_sha256=patch_hash,
                 file_sha256=file_hash,
@@ -1295,21 +1320,21 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
 
     @mcp.tool(
         name="verify_fix",
-        annotations=_READONLY_ANN,
+        annotations=_STATEFUL_ANN,
         description=(
             "Verify an applied remediation by validating syntax, re-scanning for the finding, "
-            "and optionally running the detected project test suite (requires approve_test_execution=True)."
+            "and optionally running the detected project test suite. Running tests executes repository "
+            "code and requires out-of-band human approval via MCP elicitation or `mcp-auditor approve-tests` "
+            "(the `approve_test_execution` parameter is deprecated and ignored)."
         ),
     )
-    def verify_fix(
+    async def verify_fix(
         action_id: str,
         run_tests: bool = False,
         approve_test_execution: bool = False,
+        ctx: Context[Any, Any] | None = None,
     ) -> dict[str, Any]:
-        if run_tests and not approve_test_execution:
-            raise PermissionError(
-                "Running repository test scripts requires explicit approve_test_execution=True."
-            )
+        _ = approve_test_execution  # Deprecated and ignored; human approval is mandatory.
 
         with db.session() as sess:
             repo = AuditorRepository(sess)
@@ -1343,23 +1368,112 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
 
             tests_passed = True
             tests_output = f"Syntax: {syntax_msg}; finding_still_present={still_present}"
-            if run_tests and syntax_ok:
-                from mcp_auditor.security.subprocess_runner import find_binary, run_safe_subprocess
+            untrusted_test_evidence: dict[str, Any] | None = None
 
-                info = discover_project(root)
-                cmd: list[str] | None = None
-                if "python" in info.languages and find_binary("pytest"):
-                    cmd = ["pytest", "-q"]
-                elif "go" in info.languages and find_binary("go"):
-                    cmd = ["go", "test", "./..."]
-                elif "rust" in info.languages and find_binary("cargo"):
-                    cmd = ["cargo", "test"]
-                if cmd:
+            if run_tests and syntax_ok:
+                from mcp_auditor.security.subprocess_runner import run_safe_subprocess
+
+                root = validate_safe_path(scan_run.project.root_path)
+                cmd = _detect_test_command(root)
+                if not cmd:
+                    tests_output += "; no supported test runner found"
+                else:
+                    cmd_hash = _command_sha256(cmd)
+                    resolved_root = str(root)
+                    latest = repo.get_latest_test_approval(action_id)
+                    now = datetime.now(UTC)
+
+                    if latest is not None:
+                        if latest.consumed_at is not None:
+                            raise PermissionError(
+                                "Test execution approval has already been consumed; request a new human approval."
+                            )
+                        exp = latest.expires_at
+                        if exp is not None and exp.tzinfo is None:
+                            exp = exp.replace(tzinfo=UTC)
+                        if exp is None or exp <= now:
+                            raise PermissionError(
+                                "Test execution approval has expired; request a new human approval."
+                            )
+                        if latest.command_sha256 != cmd_hash:
+                            raise PermissionError(
+                                "Detected test command changed after approval; request a new human approval."
+                            )
+                        if latest.resolved_root != resolved_root:
+                            raise PermissionError(
+                                "Project root path changed after approval; request a new human approval."
+                            )
+                        latest.consumed_at = now
+                        sess.flush()
+                    else:
+                        elicited_ok = False
+                        if ctx is not None:
+                            try:
+                                elicit_msg = (
+                                    f"Approve running repository tests for action {action_id}?\n"
+                                    f"Project root: {resolved_root}\n"
+                                    f"Command: {' '.join(cmd)}\n"
+                                    "WARNING: This executes code from the repository with your OS permissions."
+                                )
+                                res = await ctx.elicit(elicit_msg, _TestExecElicitation)
+                                if isinstance(res, AcceptedElicitation) and res.data.confirm:
+                                    approval = repo.record_test_approval(
+                                        action_id,
+                                        "approved",
+                                        approver="mcp-elicitation",
+                                        command_json=cmd,
+                                        command_sha256=cmd_hash,
+                                        resolved_root=resolved_root,
+                                        expires_at=now + timedelta(hours=1),
+                                    )
+                                    approval.consumed_at = now
+                                    sess.flush()
+                                    elicited_ok = True
+                                else:
+                                    repo.record_test_approval(
+                                        action_id,
+                                        "rejected",
+                                        approver="mcp-elicitation",
+                                        command_json=cmd,
+                                        command_sha256=cmd_hash,
+                                        resolved_root=resolved_root,
+                                        expires_at=now + timedelta(hours=1),
+                                    )
+                                    raise PermissionError("Human declined test execution.")
+                            except PermissionError:
+                                raise
+                            except Exception:  # noqa: S110
+                                pass
+
+                        if not elicited_ok:
+                            repo.record_test_approval(
+                                action_id,
+                                "pending",
+                                approver="pending",
+                                command_json=cmd,
+                                command_sha256=cmd_hash,
+                                resolved_root=resolved_root,
+                                expires_at=now + timedelta(hours=1),
+                            )
+                            return {
+                                "action_id": action_id,
+                                "status": "pending_approval",
+                                "test_command": " ".join(cmd),
+                                "message": (
+                                    "Interactive elicitation unavailable. A human must run in their own "
+                                    f"terminal: mcp-auditor approve-tests {action_id}"
+                                ),
+                            }
+
                     t_res = run_safe_subprocess(cmd, cwd=root, timeout_seconds=60)
                     tests_passed = t_res.returncode == 0 and not t_res.timed_out
                     tests_output += f"; test_cmd={' '.join(cmd)} rc={t_res.returncode}"
-                else:
-                    tests_output += "; no supported test runner found"
+                    untrusted_test_evidence = {
+                        "note": _UNTRUSTED_EVIDENCE_NOTE,
+                        "test_command": " ".join(cmd),
+                        "stdout": sanitize_untrusted_text(t_res.stdout, 1500),
+                        "stderr": sanitize_untrusted_text(t_res.stderr, 1500),
+                    }
 
             all_ok = syntax_ok and (not still_present) and tests_passed
             status = "verified" if all_ok else "failed"
@@ -1372,7 +1486,7 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
                 status=status,
                 tests_output=tests_output,
             )
-            return {
+            result: dict[str, Any] = {
                 "verification_id": ver.id,
                 "action_id": action_id,
                 "status": status,
@@ -1381,6 +1495,9 @@ def create_server(config: AuditorConfig | None = None) -> MCPServer:
                 "tests_passed": tests_passed,
                 "details": tests_output,
             }
+            if untrusted_test_evidence is not None:
+                result["untrusted_evidence"] = untrusted_test_evidence
+            return result
 
     @mcp.tool(
         name="rollback_fix",
@@ -1441,16 +1558,16 @@ def _finding_summary(f: Finding) -> dict[str, Any]:
 
 
 def _require_interactive_tty_prompt(prompt: str) -> str:
-    """Require a real interactive TTY and read confirmation from /dev/tty (never stdin)."""
+    """Require a real interactive TTY, print prompt/challenge only to /dev/tty, and read from /dev/tty."""
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         raise PermissionError(
             "Refusing non-interactive execution: an interactive TTY (stdin and stdout) is required."
         )
     try:
-        with open("/dev/tty", encoding="utf-8") as tty_in:
-            sys.stderr.write(prompt)
-            sys.stderr.flush()
-            return tty_in.readline().strip()
+        with open("/dev/tty", "r+", encoding="utf-8") as tty:
+            tty.write(prompt)
+            tty.flush()
+            return tty.readline().strip()
     except OSError as exc:
         raise PermissionError(f"Unable to open /dev/tty for human confirmation: {exc}") from exc
 
@@ -1460,11 +1577,13 @@ def cli_approve_action(
     action_id: str,
     *,
     reject: bool = False,
-    approver: str = "cli-human",
+    approver: str | None = None,
     notes: str | None = None,
     tty_prompt_fn: Any = None,
 ) -> dict[str, Any]:
-    """Out-of-band human CLI approval requiring real TTY and patch-hash challenge."""
+    """Out-of-band human CLI approval requiring real TTY and one-time terminal challenge."""
+    _ = approver  # Identity is always derived from the authenticated OS user.
+    terminal_approver = f"terminal:{getpass.getuser()}"
     db = DatabaseManager(cfg.resolved_database_url())
     db.init_db()
     with db.session() as sess:
@@ -1496,7 +1615,7 @@ def cli_approve_action(
         approval = repo.record_approval(
             action_id,
             decision,
-            approver=approver,
+            approver=terminal_approver,
             notes=notes,
             patch_sha256=patch_hash,
             file_sha256=file_hash,
@@ -1507,7 +1626,71 @@ def cli_approve_action(
             "approval_id": approval.id,
             "action_id": action_id,
             "decision": decision,
-            "approver": approver,
+            "approver": terminal_approver,
+        }
+
+
+def cli_approve_tests(
+    cfg: AuditorConfig,
+    action_id: str,
+    *,
+    reject: bool = False,
+    tty_prompt_fn: Any = None,
+) -> dict[str, Any]:
+    """Out-of-band human CLI approval for running repository tests during verify_fix."""
+    terminal_approver = f"terminal:{getpass.getuser()}"
+    db = DatabaseManager(cfg.resolved_database_url())
+    db.init_db()
+    with db.session() as sess:
+        repo = AuditorRepository(sess)
+        action = repo.get_remediation_action(action_id)
+        if not action:
+            raise ValueError(f"RemediationAction '{action_id}' not found.")
+        finding = repo.get_finding(action.finding_id)
+        if not finding:
+            raise ValueError("Associated finding not found.")
+        scan_run = repo.get_scan_run(finding.scan_run_id)
+        if not scan_run or not scan_run.project or not scan_run.project.root_path:
+            raise ValueError("Project root_path not found.")
+
+        root = validate_safe_path(scan_run.project.root_path)
+        cmd = _detect_test_command(root)
+        if not cmd:
+            raise ValueError("No supported test runner detected for this project.")
+        cmd_hash = _command_sha256(cmd)
+        challenge = secrets.token_hex(4).upper()
+
+        if not reject:
+            sys.stderr.write(
+                f"\n=== MCP Auditor Test Execution Approval ===\n"
+                f"Action ID   : {action_id}\n"
+                f"Project Root: {root}\n"
+                f"Command     : {' '.join(cmd)}\n"
+                f"Command Hash: {cmd_hash}\n"
+                f"WARNING     : Running tests executes code from the repository with your OS permissions.\n"
+            )
+            sys.stderr.flush()
+            prompt_fn = tty_prompt_fn or _require_interactive_tty_prompt
+            typed = prompt_fn(f"Type the one-time terminal code ({challenge}) to approve test execution: ")
+            if typed.strip().upper() != challenge:
+                raise PermissionError("Confirmation challenge mismatch; test approval aborted.")
+
+        decision = "rejected" if reject else "approved"
+        approval = repo.record_test_approval(
+            action_id,
+            decision,
+            approver=terminal_approver,
+            command_json=cmd,
+            command_sha256=cmd_hash,
+            resolved_root=str(root),
+            expires_at=datetime.now(UTC) + timedelta(hours=1),
+        )
+        return {
+            "approval_id": approval.id,
+            "action_id": action_id,
+            "decision": decision,
+            "approver": terminal_approver,
+            "command": cmd,
         }
 
 
@@ -1549,6 +1732,10 @@ def main() -> None:
     p_app.add_argument("--approver", default="cli-human")
     p_app.add_argument("--notes", default=None)
 
+    p_tests = sub.add_parser("approve-tests", help="Approve or reject running project tests for verify_fix.")
+    p_tests.add_argument("action_id")
+    p_tests.add_argument("--reject", action="store_true")
+
     p_url = sub.add_parser("allow-url", help="Add a URL origin to the human-authorized allowlist.")
     p_url.add_argument("url")
 
@@ -1560,10 +1747,18 @@ def main() -> None:
                 cfg,
                 args.action_id,
                 reject=args.reject,
-                approver=args.approver,
                 notes=args.notes,
             )
             sys.stderr.write(f"Recorded {res['decision']} for {res['action_id']} (approval_id={res['approval_id']})\n")
+        elif args.cmd == "approve-tests":
+            res = cli_approve_tests(
+                cfg,
+                args.action_id,
+                reject=args.reject,
+            )
+            sys.stderr.write(
+                f"Recorded test-execution {res['decision']} for {res['action_id']} (approval_id={res['approval_id']})\n"
+            )
         elif args.cmd == "allow-url":
             origin = cli_allow_url(cfg, args.url)
             sys.stderr.write(f"Added authorized URL origin: {origin}\n")

@@ -46,8 +46,9 @@ async def test_phase5_k8s_and_nginx_remediation_and_verify_test_gate(tmp_path: P
     assert "privileged: false" in deploy.read_text(encoding="utf-8")
     assert "autoindex off;" in nginx.read_text(encoding="utf-8")
 
-    # verify_fix with run_tests=True MUST fail without approve_test_execution=True
+    # verify_fix with run_tests=True on a project with no supported test runner reports it without executing anything
     any_aid = plan["actions"][0]["action_id"]
-    with pytest.raises(Exception) as exc:
-        await srv.call_tool("verify_fix", {"action_id": any_aid, "run_tests": True, "approve_test_execution": False})
-    assert "approve_test_execution=True" in str(exc.value.__cause__ or exc.value)
+    ver_no_runner = _extract_json(
+        await srv.call_tool("verify_fix", {"action_id": any_aid, "run_tests": True, "approve_test_execution": True})
+    )
+    assert "no supported test runner found" in ver_no_runner["details"]

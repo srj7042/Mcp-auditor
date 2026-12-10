@@ -251,6 +251,26 @@ class FixApproval(Base):
     action: Mapped["RemediationAction"] = relationship(back_populates="approvals")
 
 
+class TestExecutionApproval(Base):
+    __tablename__ = "test_execution_approvals"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    action_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("remediation_actions.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    decision: Mapped[str] = mapped_column(String(32), nullable=False)  # pending | approved | rejected
+    approver: Mapped[str] = mapped_column(String(128), default="terminal")
+    command_json: Mapped[list] = mapped_column(JSON, nullable=False)
+    command_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    resolved_root: Mapped[str] = mapped_column(Text, nullable=False)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    decided_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
 class VerificationRun(Base):
     __tablename__ = "verification_runs"
 

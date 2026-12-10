@@ -74,6 +74,13 @@ class DatabaseManager:
                 ("patched_file_sha256", "VARCHAR(64)"),
                 ("backup_sha256", "VARCHAR(64)"),
             ],
+            "test_execution_approvals": [
+                ("command_json", "JSON"),
+                ("command_sha256", "VARCHAR(64)"),
+                ("resolved_root", "TEXT"),
+                ("expires_at", "DATETIME"),
+                ("consumed_at", "DATETIME"),
+            ],
         }
         with self.engine.begin() as conn:
             for table, cols in migrations.items():
